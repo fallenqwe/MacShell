@@ -36,15 +36,22 @@ namespace MacShell
         public static bool Busy(DockModule d) { return all.Any(i => i.menu != null && i.used != null && i.used.Dock == d); }
         // Over a full-screen game the Dock stays while the user is in a window that belongs to an island, and goes with it when the game is in front again.
         // A press counts too: the menu of the Windows key goes at the press already, and the island has to be there for the release.
-        public static bool Used(DockModule d) { return all.Any(i => i.Using && i.home != null && i.home.Dock == d || i.used != null && i.used.Dock == d && unchecked(Environment.TickCount - i.pressed) < 700); }
-        int pressed = Environment.TickCount - 100000;
+        public static bool Used(DockModule d) { return UsingWindow(d) || Recent(d); }
+        internal static bool UsingWindow(DockModule d) { return all.Any(i => i.home?.Dock == d && i.Using); }
+        internal static bool Recent(DockModule d) { return all.Any(i => i.plates.Any(p => p.Dock == d && unchecked((uint)(Environment.TickCount - p.Pressed)) < 700)); }
+        internal static bool Captured(DockModule d)
+        {
+            foreach (var i in all) foreach (var p in i.plates)
+                if (p.Dock == d && p.Shown && p.Panel.IsMouseCaptureWithin) return true;
+            return false;
+        }
         protected virtual bool Using { get { return false; } }
 
         // One island, one connection to its program, and a plate beside the main Dock or, with "widgetsAll", beside every one.
         protected readonly List<IslandPlate> plates = new List<IslandPlate>();
         IslandPlate used, home, making;                             // used: pressed last; home: its window was opened there; making: Build runs for it
         protected bool small; protected object parts;               // while Build runs: the plate is a narrow one; what of the content changes later by itself
-        protected readonly Dispatcher ui = Dispatcher.CurrentDispatcher; protected bool stopped; bool light; DockMenu menu;
+        protected readonly Dispatcher ui = Dispatcher.CurrentDispatcher; protected volatile bool stopped; bool light; DockMenu menu;
 
         protected abstract string Id { get; }
         protected abstract string Title { get; }
@@ -161,7 +168,7 @@ namespace MacShell
         IslandPlate Make(DockModule d)
         {
             var p = new IslandPlate(d); p.Open("MacShell " + Title, () => stopped);
-            p.Panel.PreviewMouseLeftButtonDown += delegate { used = p; pressed = Environment.TickCount; }; p.Panel.MouseRightButtonUp += delegate { Menu(p); }; p.Panel.MouseWheel += (s, e) => { e.Handled = true; Wheel(e.Delta / 120.0); }; p.Panel.MouseEnter += delegate { Entered(); };
+            p.Panel.PreviewMouseLeftButtonDown += delegate { used = p; p.Press(); }; p.Panel.MouseRightButtonUp += delegate { Menu(p); }; p.Panel.MouseWheel += (s, e) => { e.Handled = true; Wheel(e.Delta / 120.0); }; p.Panel.MouseEnter += delegate { Entered(); };
             return p;
         }
 
@@ -300,6 +307,8 @@ namespace MacShell
     sealed class IslandPlate
     {
         public readonly DockModule Dock; public IslandPlate(DockModule dock) { Dock = dock; }
+        public int Pressed = Environment.TickCount - 100000;
+        public void Press() { Pressed = Environment.TickCount; Dock.IslandPressed(); }
         public Border Panel; public object Parts; public bool Shown, Small; public RECT At; public int GapPx; public double Wide;
         public IntPtr Handle { get; private set; }
         Window win; SpotPlate back; DockGlass glass; readonly ScaleTransform zoom = new ScaleTransform(1, 1);
@@ -387,7 +396,7 @@ namespace MacShell
         protected virtual void Song(CcMusic m) { }                  // another song, or none
         protected virtual void Gone() { }                           // the program was closed
 
-        protected readonly DockWorker worker = new DockWorker(); GlobalSystemMediaTransportControlsSessionManager manager; GlobalSystemMediaTransportControlsSession session; DispatcherTimer again; protected CcMusic music; volatile bool asked; protected bool? there; int tries;
+        protected readonly DockWorker worker = new DockWorker(); GlobalSystemMediaTransportControlsSessionManager manager; GlobalSystemMediaTransportControlsSession session; DispatcherTimer again; protected CcMusic music; protected bool? there; int asked, tries;
         internal static Func<CcMusic> Fake;                         // for the tests
 
         protected override void Begin()
@@ -398,7 +407,7 @@ namespace MacShell
         protected override void End()
         {
             again.Stop(); hear.Stop(); AppIndex.Release();
-            worker.Post(delegate { if (manager != null) manager.SessionsChanged -= OnSessions; Drop(); manager = null; }); worker.Stop();
+            worker.Post(Disconnect); worker.Stop();
         }
         protected override void Clients(ClientPresence apps)
         {
@@ -416,35 +425,58 @@ namespace MacShell
         // On the worker from here on.
         void Connect()
         {
+            if (stopped) return;
             try { manager = CcSystem.Wait(GlobalSystemMediaTransportControlsSessionManager.RequestAsync()); manager.SessionsChanged += OnSessions; Find(); }
-            catch (Exception e) { if (tries++ == 0) Log.Error(Id, e); Post(delegate { if (tries < 20) { again.Interval = TimeSpan.FromSeconds(5); again.Start(); } }); }
+            catch (Exception e) { Disconnect(); if (tries++ == 0) Log.Error(Id, e); Post(delegate { if (tries < 20) { again.Interval = TimeSpan.FromSeconds(5); again.Start(); } }); }
         }
         void Post(Action a) { ui.BeginInvoke(new Action(delegate { if (!stopped) a(); })); }
         void OnSessions(GlobalSystemMediaTransportControlsSessionManager m, SessionsChangedEventArgs e) { worker.Post(delegate { try { Find(); } catch (Exception x) { Lost(x); } }); }
         void OnPlayback(GlobalSystemMediaTransportControlsSession s, PlaybackInfoChangedEventArgs e) { Ask(); }
         void OnSong(GlobalSystemMediaTransportControlsSession s, MediaPropertiesChangedEventArgs e) { Ask(); }
-        void Drop() { if (session != null) try { session.PlaybackInfoChanged -= OnPlayback; session.MediaPropertiesChanged -= OnSong; } catch (Exception) { } session = null; }
+        void Drop()
+        {
+            var old = session; session = null; if (old == null) return;
+            try { old.PlaybackInfoChanged -= OnPlayback; } catch (Exception) { }
+            try { old.MediaPropertiesChanged -= OnSong; } catch (Exception) { }
+        }
+        void Disconnect()
+        {
+            last = null; Drop();
+            try { if (manager != null) manager.SessionsChanged -= OnSessions; } catch (Exception) { }
+            manager = null;
+        }
         void Find()
         {
-            if (manager == null) return; Drop(); session = manager.GetSessions().FirstOrDefault(s => Owns(s.SourceAppUserModelId ?? ""));
+            if (stopped || manager == null) return; Drop(); session = manager.GetSessions().FirstOrDefault(s => Owns(s.SourceAppUserModelId ?? ""));
             if (session != null) { session.PlaybackInfoChanged += OnPlayback; session.MediaPropertiesChanged += OnSong; } Read();
         }
         // Several notices come for one song: one reading is enough.
-        void Ask() { if (asked) return; asked = true; worker.Post(delegate { asked = false; if (manager == null) { Connect(); return; } try { Read(); } catch (Exception e) { Lost(e); } }); }
+        void Ask()
+        {
+            if (stopped || System.Threading.Interlocked.Exchange(ref asked, 1) != 0) return;
+            worker.Post(delegate
+            {
+                System.Threading.Interlocked.Exchange(ref asked, 0); if (stopped) return;
+                if (manager == null) { Connect(); return; }
+                try { Read(); } catch (Exception e) { Lost(e); }
+            });
+        }
         CcMusic last;
         void Read()
         {
-            CcMusic m = Fake != null ? Fake() : session == null ? null : CcSystem.Of(session, last); last = m;
+            CcMusic m = Fake != null ? Fake() : session == null ? null : CcSystem.Of(session, last);
+            // A second read may reuse the cover before the UI has painted the first one.
+            if (m != null && m.Pixels != null) { var b = BitmapSource.Create(m.Width, m.Height, 96, 96, PixelFormats.Bgr32, null, m.Pixels, m.Width * 4); b.Freeze(); var i = new ImageBrush(b) { Stretch = Stretch.UniformToFill }; RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); i.Freeze(); m.Image = i; m.Pixels = null; }
+            last = m;
             Post(delegate
             {
-                if (m != null && m.Pixels != null) { var b = BitmapSource.Create(m.Width, m.Height, 96, 96, PixelFormats.Bgr32, null, m.Pixels, m.Width * 4); b.Freeze(); var i = new ImageBrush(b) { Stretch = Stretch.UniformToFill }; RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); i.Freeze(); m.Image = i; m.Pixels = null; }
                 if ((music != null && m == null) || (there == false && m != null)) WidgetClients.ProgramsChanged();
                 music = m; Song(m); if (Held) late = true; else Fill();
                 if (there == false) return;
                 lates = 0; Hear(); if (m != null && m.Image == null && m.Reads < 3) { again.Interval = TimeSpan.FromMilliseconds(600); again.Start(); }
             });
         }
-        void Lost(Exception e) { Log.Write(Id + ": " + e.GetBaseException().GetType().Name); last = null; Drop(); try { if (manager != null) manager.SessionsChanged -= OnSessions; } catch (Exception) { } manager = null; Post(delegate { music = null; Song(null); Fill(); again.Interval = TimeSpan.FromSeconds(2); again.Start(); }); }
+        void Lost(Exception e) { Log.Write(Id + ": " + e.GetBaseException().GetType().Name); Disconnect(); Post(delegate { music = null; Song(null); Fill(); again.Interval = TimeSpan.FromSeconds(2); again.Start(); }); }
 
         // UI thread. The volume of this program alone, as in the mixer of Windows. Another program may change it too: it is read again with every song, and when the mouse comes.
         sealed class Knobs { public MenuBarModule.VolumeSlider Slider; public MacText Loud; public MenuBarModule.FlatButton Mute; }
@@ -796,7 +828,7 @@ namespace MacShell
         }
         FrameworkElement Face(DiscordState s, bool narrow)
         {
-            if (s.InChannel && s.GuildId != null && s.Guild != null && (narrow || Features.Config.DiscordIcon) && (narrow || DiscordFaces.Address(s.Icon) != null))
+            if (s.InChannel && s.GuildId != null && s.Guild != null && (narrow || Features.Config.DiscordIcon))
             {
                 var image = DiscordFaces.Tile(s.Guild, s.Icon, Pic, Theme.CardRadius);
                 var badge = new Border { Background = Theme.DockSolid, Padding = new Thickness(1.5), CornerRadius = new CornerRadius(6),

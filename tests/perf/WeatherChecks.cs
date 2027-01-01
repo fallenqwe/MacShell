@@ -29,11 +29,11 @@ namespace MacShell
             var ui = Dispatcher.CurrentDispatcher; System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext()); var real = WeatherService.Source;
             Check(Forecast.Degrees(-0.4) == "0°" && Forecast.Degrees(-1.5) == "\u22122°" && Forecast.Degrees(20.5) == "21°", "degrees"); for (int c = 0; c < 100; c++) { Forecast.Kind(c); Check(Forecast.Words(c).Length > 3, "words " + c); }
             var f = Forecast.Parse(WeatherAnswer(new DateTime(2030, 1, 5, 14, 20, 0)), DateTime.UtcNow); Check(f.Temp == 3.4 && f.Code == 61 && f.Hours.Count == 48 && f.Dates.Count == 7 && f.Dates[6].Rain == 0 && f.Offset.TotalHours == 1 && !f.Old, "forecast");
-            string whole = WeatherAnswer(DateTime.Now); foreach (string bad in new[] { "", "[]", "null", "{}", whole.Substring(0, whole.Length / 2), whole.Replace("3.4", "\"x\""), whole.Replace("[4.2,5,", "[") }) { bool thrown = false; try { Forecast.Parse(bad, DateTime.UtcNow); } catch (Exception) { thrown = true; } Check(thrown, "damaged answer accepted"); }
+            string whole = WeatherAnswer(DateTime.Now); foreach (string bad in new[] { "", "[]", "null", "{}", whole.Substring(0, whole.Length / 2), whole.Replace("3.4", "\"x\""), whole.Replace("3.4", "null"), whole.Replace("[4.2,5,", "[") }) { bool thrown = false; try { Forecast.Parse(bad, DateTime.UtcNow); } catch (Exception) { thrown = true; } Check(thrown, "damaged answer accepted"); }
 
             Action<Func<bool>, string> until = (done, what) => { for (int i = 0; i < 200 && !done(); i++) { WeatherService.Tick(); ToastPump(20); } Check(done(), what); };
             string at = Path.Combine(Log.Dir, "weather.dat"), last = Path.Combine(Log.Dir, "weather-last.dat"); File.Delete(at); File.Delete(last); var asked = new List<string>(); bool down = false; string answer = whole;
-            WeatherService.Source = u => { lock (asked) asked.Add(u); if (down) throw new WeatherException("нет"); return Task.FromResult(u.Contains("geocoding") ? "{\"results\":[{\"name\":\"Город\",\"latitude\":10.123456,\"longitude\":-20.98765,\"country\":\"Страна\",\"admin1\":\"Область\"},{\"name\":\"Область\",\"latitude\":1,\"longitude\":2,\"admin1\":\"Область\"}]}" : answer); };
+            WeatherService.Source = u => { lock (asked) asked.Add(u); if (down) throw new WeatherException("нет"); return Task.FromResult(u.Contains("geocoding") ? "{\"results\":[{\"name\":\"Город\",\"latitude\":10.123456,\"longitude\":-20.98765,\"country\":\"Страна\",\"admin1\":\"Область\"},{\"name\":\"Область\",\"latitude\":1,\"longitude\":2,\"admin1\":\"Область\"},{\"name\":\"Нет координат\",\"latitude\":null,\"longitude\":2},{\"name\":\"Ошибка\",\"latitude\":93,\"longitude\":2}]}" : answer); };
             try
             {
                 WeatherService.Tick(); ToastPump(50); Check(asked.Count == 0 && WeatherService.Place == null, "asked without a city");
@@ -43,10 +43,18 @@ namespace MacShell
                 // the network is gone: the last data stay
                 down = true; Put_("next", DateTime.MinValue); until(() => WeatherService.Failed, "failure"); Check(WeatherService.Now != null && WeatherService.Now.Temp == 3.4, "last data lost"); int n = asked.Count; for (int i = 0; i < 20; i++) { Put_("looked", 0); WeatherService.Tick(); ToastPump(2); } Check(asked.Count == n, "no rest after a failure");
                 down = false; WeatherService.Hurry(); until(() => !WeatherService.Failed, "back"); Check(WeatherStore.Last(found[0]).Temp == 3.4 && WeatherStore.Last(found[1]) == null, "kept forecast");
-                WeatherStore.Save(found[1]); Put_("looked", 0); until(() => WeatherService.Place.Name == "Область" && WeatherService.Now != null, "another city"); WeatherStore.Save(null); until(() => WeatherService.Place == null, "city removed"); Check(WeatherService.Now == null && !File.Exists(last), "forecast stays");
+                WeatherStore.Save(found[1]); Put_("looked", 0); until(() => WeatherService.Place.Name == "Область" && WeatherService.Now != null, "another city");
+                var late = new TaskCompletionSource<string>(); WeatherService.Source = u => late.Task; Put_("next", DateTime.MinValue); Put_("looked", unchecked(Environment.TickCount - 2000)); WeatherService.Tick();
+                Check(WeatherService.Asking, "no pending forecast"); var stamp = WeatherStore.Stamp(); WeatherStore.Save(null); late.SetResult(whole);
+                for (int i = 0; i < 200 && WeatherService.Asking; i++) ToastPump(10);
+                Check(!WeatherService.Asking && !File.Exists(last), "late forecast restored a removed city");
+                Check(!WeatherStore.Keep(found[1], whole, DateTime.UtcNow, stamp) && !File.Exists(last), "removal during a write left a forecast");
+                until(() => WeatherService.Place == null, "city removed"); Check(WeatherService.Now == null && !File.Exists(last), "forecast stays");
                 File.WriteAllText(at, "damaged"); Check(WeatherStore.Place() == null, "damaged place");
             }
             finally { WeatherService.Source = real; File.Delete(at); File.Delete(last); }
+            var invalid = new MicUse(new string('x', 256)); invalid.Start(ui);
+            Check(!invalid.Running, "a failed registry subscription stayed active");
             MicUseChecks(ui); There("weather-there");
         }
         static void MicUseChecks(Dispatcher ui)

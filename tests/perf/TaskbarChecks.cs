@@ -21,6 +21,7 @@ namespace MacShell
         const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static;
         static void TaskbarChecks()
         {
+            WindowIcons(); SpaceWorkers();
             // the lists of the programs
             Check(JumpList.Hash("Microsoft.Windows.Explorer") == "f01b4d95cf55d32a" && JumpList.Hash("microsoft.windows.explorer") == "f01b4d95cf55d32a", "name of the list");
             string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles); Check(JumpList.ForPath(pf + @"\A\b.exe").First() == @"{6D809377-6AF0-444B-8957-A3773F02200E}\A\b.exe" && JumpList.ForPath(@"C:\x\b.exe").Single() == @"C:\x\b.exe", "a program without an ID");
@@ -35,6 +36,8 @@ namespace MacShell
                 // cut anywhere it must neither fail nor hang
                 var whole = own.ToArray(); for (int n = 24; n < whole.Length; n += 37) { File.WriteAllBytes(dir + @"\CustomDestinations\" + JumpList.Hash("Test.Cut") + ".customDestinations-ms", whole.Take(n).ToArray()); JumpList.Read(dir, "Test.Cut", true); }
                 File.WriteAllBytes(dir + @"\AutomaticDestinations\" + JumpList.Hash("Test.Two") + ".automaticDestinations-ms", new byte[600]); Check(JumpList.Read(dir, "Test.Two", true).Count == 0 && JumpList.Read(dir, "Test.None", true).Count == 0, "damaged and missing list");
+                string huge = Path.Combine(dir, "huge.lnk"), program; using (var f = File.Create(huge)) f.SetLength((16 << 20) + 1);
+                Check(JumpList.Shortcut(huge, out program) == null && program == null, "oversized shortcut");
             }
             finally { Directory.Delete(dir, true); }
 
@@ -59,6 +62,50 @@ namespace MacShell
             }
             finally { TaskBand.Changed = before; TaskBand.Clear(); }
             There("taskbar-there");
+        }
+        static void WindowIcons()
+        {
+            var sample = System.Windows.Media.Imaging.BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[] { 0, 0, 0, 255 }, 4);
+            var pair = (System.Windows.Media.Imaging.BitmapSource[])typeof(DockIcons).GetMethod("Pair", Hidden).Invoke(null, new object[] { sample, 32, 32, true });
+            Check(pair[0] != null && ReferenceEquals(pair[0], pair[1]), "one size rendered twice");
+            var asked = new HashSet<string> { "live", "gone", "pending" };
+            var icons = new Dictionary<string, System.Windows.Media.Imaging.BitmapSource> { { "live", pair[0] }, { "gone", pair[1] } };
+            DockIcons.Retain(icons, asked, new[] { "live", "pending" });
+            Check(icons.Keys.Single() == "live" && asked.SetEquals(new[] { "live", "pending" }), "a closed window left its icon");
+            var reopened = new string("gone".ToCharArray()); asked.Add(reopened);
+            Check(!DockIcons.Current(asked, "gone") && DockIcons.Current(asked, reopened), "a late icon replaced a new request");
+
+            var change = typeof(DockModule).GetMethod("WindowsChanged", Hidden);
+            var one = new List<DockWin> { new DockWin { Handle = new IntPtr(1), Title = "one" } };
+            var two = new List<DockWin> { one[0], new DockWin { Handle = new IntPtr(2) } };
+            var title = new List<DockWin> { new DockWin { Handle = one[0].Handle, Title = "changed" } };
+            Func<List<DockWin>, bool, bool> repaint = (now, tip) => (bool)change.Invoke(null, new object[] { one, now, tip });
+            Check(repaint(two, false) && !repaint(title, false) && repaint(title, true) && !repaint(one, true), "dots and titles of a running program");
+            using (var peek = new WindowPeek())
+            {
+                Set(peek, "to", 1.0); Set(peek, "now", 1.0); peek.Look(new IntPtr(-1));
+                Check(peek.Shown == 0, "a closed neighbour left an empty preview");
+            }
+        }
+        // Restart while a job from the old STA is blocked. No calls to Explorer.
+        static void SpaceWorkers()
+        {
+            var post = typeof(Spaces).GetMethod("Post", Hidden); var worker = typeof(Spaces).GetField("worker", Hidden);
+            using (var entered = new System.Threading.ManualResetEventSlim())
+            using (var release = new System.Threading.ManualResetEventSlim())
+            {
+                bool old = false, fresh = false;
+                try
+                {
+                    post.Invoke(null, new object[] { new Action(delegate { entered.Set(); release.Wait(3000); }), new Action(() => old = true) });
+                    var first = (DockWorker)worker.GetValue(null); Check(entered.Wait(2000), "desktop worker did not start");
+                    Spaces.Stop(); post.Invoke(null, new object[] { new Action(delegate { }), new Action(() => fresh = true) });
+                    release.Set(); Check(first.Join(2000), "old desktop worker did not stop");
+                    var clock = Stopwatch.StartNew(); while (!fresh && clock.ElapsedMilliseconds < 2000) ToastPump(10);
+                    Check(fresh && !old, "a stopped desktop worker answered after the restart");
+                }
+                finally { release.Set(); Spaces.Stop(); }
+            }
         }
         // With a key of its own in the registry, not the real one.
         static void HintSteps()

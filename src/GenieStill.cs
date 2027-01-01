@@ -15,6 +15,7 @@ namespace MacShell
         internal const int MinMs = 130, MaxMs = 900, SmallW = 160, SmallH = 100;
         readonly IntPtr source; readonly Genie.Place place; readonly RECT frame; readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
         readonly double scale; int[] reference; volatile bool ready, over; bool shown;
+        readonly object gate = new object(); bool painting; DispatcherTimer deadline;
         internal Action Ended;
         internal bool Ready { get { return ready && !over; } }
         internal IntPtr Source { get { return source; } }
@@ -37,7 +38,15 @@ namespace MacShell
                     using (var p = Picture.Take(h, place, frame.Width, frame.Height))
                     {
                         if (p == null || over) return;
-                        p.Round((int)Math.Round(8 * scale)); if (p.Show(mine)) ready = true;
+                        p.Round((int)Math.Round(8 * scale));
+                        lock (gate) { if (over) return; painting = true; }
+                        bool ok = false;
+                        try { ok = p.Show(mine); }
+                        finally
+                        {
+                            // UpdateLayeredWindow can wait for the UI thread. Keep its hidden HWND alive without blocking that thread.
+                            lock (gate) { painting = false; if (over) ui.BeginInvoke(new Action(Free)); else ready = ok; }
+                        }
                     }
                 }
                 catch (Exception e) { Log.Error("genie still", e); }
@@ -48,6 +57,8 @@ namespace MacShell
         {
             if (!Ready || shown) return; shown = true;
             Native.SetWindowPos(Handle, dock != IntPtr.Zero ? dock : Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            // A queued worker or a stalled DwmFlush must not prolong the cover.
+            deadline = new DispatcherTimer(TimeSpan.FromMilliseconds(MaxMs), DispatcherPriority.Send, delegate { End(); }, ui);
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try { Watch(); } catch (Exception e) { Log.Error("genie still", e); }
@@ -57,14 +68,15 @@ namespace MacShell
         void Watch()
         {
             var clock = System.Diagnostics.Stopwatch.StartNew(); long back = -1; int good = 0;
+            var pixels = new int[SmallW * SmallH]; var counts = new int[4096];
             while (!over && clock.ElapsedMilliseconds < MaxMs)
             {
                 Thread.Sleep(12); if (over || !Native.IsWindow(source)) return;
                 if (Native.IsIconic(source)) { if (back >= 0) return; continue; }
                 if (back < 0) back = clock.ElapsedMilliseconds;
                 RECT f; if (GenieNative.DwmGetWindowAttribute(source, 9, out f, 16) == 0 && Moved(f)) { if (clock.ElapsedMilliseconds - back > 60) return; continue; }
-                var now = Small(source, place); if (now == null) return;
-                good = Drawn(reference, now) ? good + 1 : 0;
+                if (Small(source, place, pixels) == null) return;
+                good = Drawn(reference, pixels, counts) ? good + 1 : 0;
                 if (good >= 2 && clock.ElapsedMilliseconds - back >= MinMs) break;
             }
             GenieNative.DwmFlush();
@@ -76,17 +88,19 @@ namespace MacShell
         // UI thread. May be called more than once.
         internal void End()
         {
-            if (over) return; over = true;
-            GenieNative.RemoveProp(Handle, "NonRudeHWND"); DestroyHandle();
+            bool defer; lock (gate) { if (over) return; over = true; defer = painting; }
+            if (deadline != null) deadline.Stop(); if (!defer) Free();
             var done = Ended; Ended = null; if (done != null) done();
         }
+        void Free() { GenieNative.RemoveProp(Handle, "NonRudeHWND"); DestroyHandle(); }
 
         // Is there a picture in "now", and not just an empty window? "before": the same window as it was.
-        internal static bool Drawn(int[] before, int[] now)
+        internal static bool Drawn(int[] before, int[] now, int[] counts = null)
         {
-            double plain = Plain(now); if (plain < 0.9) return true;
+            if (counts == null) counts = new int[4096];
+            double plain = Plain(now, counts); if (plain < 0.9) return true;
             // One colour nearly everywhere: right only for a window that was like that, in that colour. A dark program without its text is not.
-            double was = Plain(before); if (plain > was + (1 - was) / 2) return false;
+            double was = Plain(before, counts); if (plain > was + (1 - was) / 2) return false;
             int same = 0; for (int i = 0; i < now.Length; i++) if (Near(before[i], now[i])) same++;
             return same >= now.Length * 0.8;
         }
@@ -95,14 +109,14 @@ namespace MacShell
             return Math.Abs((a >> 16 & 255) - (b >> 16 & 255)) <= 14 && Math.Abs((a >> 8 & 255) - (b >> 8 & 255)) <= 14 && Math.Abs((a & 255) - (b & 255)) <= 14;
         }
         // The share of the most frequent colour.
-        static double Plain(int[] p)
+        static double Plain(int[] p, int[] n)
         {
-            var n = new int[4096]; int most = 0; foreach (int c in p) most = Math.Max(most, ++n[(c >> 12 & 0xF00) | (c >> 8 & 0xF0) | (c >> 4 & 15)]);
+            Array.Clear(n, 0, n.Length); int most = 0; foreach (int c in p) most = Math.Max(most, ++n[(c >> 12 & 0xF00) | (c >> 8 & 0xF0) | (c >> 4 & 15)]);
             return most / (double)p.Length;
         }
-        static int[] Small(IntPtr h, Genie.Place w)
+        static int[] Small(IntPtr h, Genie.Place w, int[] pixels = null)
         {
-            using (var p = Picture.Take(h, w, SmallW, SmallH)) return p == null ? null : p.Pixels();
+            using (var p = Picture.Take(h, w, SmallW, SmallH)) return p == null ? null : p.Pixels(pixels);
         }
 
         // What DWM has of a window, also of a minimised one, at any size. Any thread, but the whole life on one.
@@ -145,7 +159,7 @@ namespace MacShell
                     if (GenieNative.DwmQueryThumbnailSourceSize(id, out z) != 0 || !GenieScene.Source(z, place, out src)) return null;
                     var t = new GenieNative.THUMB { Flags = 1 | 2 | 4 | 8, Dest = new RECT { Right = w, Bottom = h }, Src = src, Opacity = 255, Visible = 1 };
                     if (GenieNative.DwmUpdateThumbnailProperties(id, ref t) != 0) return null;
-                    GenieNative.DwmFlush(); p = new Picture(w, h); if (p.bitmap == IntPtr.Zero) return null;
+                    GenieNative.DwmFlush(); p = new Picture(w, h); if (p.old == IntPtr.Zero || p.bits == IntPtr.Zero) return null;
                     ok = PrintWindow(e.Handle, p.dc, 2); return ok ? p : null; // PW_RENDERFULLCONTENT
                 }
                 finally
@@ -155,7 +169,7 @@ namespace MacShell
                     if (!ok && p != null) p.Dispose();
                 }
             }
-            internal int[] Pixels() { var a = new int[w * h]; Marshal.Copy(bits, a, 0, a.Length); return a; }
+            internal int[] Pixels(int[] a = null) { if (a == null) a = new int[w * h]; Marshal.Copy(bits, a, 0, w * h); return a; }
             // Windows cuts the corners of the picture; they came out black.
             internal void Round(int r)
             {

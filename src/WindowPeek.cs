@@ -28,10 +28,10 @@ namespace MacShell
         }
         void Show(IntPtr h)
         {
-            Drop(); if (!Native.IsWindow(h)) return; RECT at; if (plate == null) { plate = new SpotPlate(); int on = 1, square = 1; Native.DwmSetWindowAttribute(plate.Handle, 3, ref on, 4); Native.DwmSetWindowAttribute(plate.Handle, 12, ref on, 4); Native.DwmSetWindowAttribute(plate.Handle, 33, ref square, 4); MissionNative.SetProp(plate.Handle, "NonRudeHWND", new IntPtr(1)); }
-            SIZE z; if (MissionNative.DwmRegisterThumbnail(plate.Handle, h, out thumb) != 0) { thumb = IntPtr.Zero; want = h; return; }
+            if (!Native.IsWindow(h)) { Leave(); return; } Drop(); RECT at; if (plate == null) { plate = new SpotPlate(); int on = 1, square = 1; Native.DwmSetWindowAttribute(plate.Handle, 3, ref on, 4); Native.DwmSetWindowAttribute(plate.Handle, 12, ref on, 4); Native.DwmSetWindowAttribute(plate.Handle, 33, ref square, 4); MissionNative.SetProp(plate.Handle, "NonRudeHWND", new IntPtr(1)); }
+            SIZE z; if (MissionNative.DwmRegisterThumbnail(plate.Handle, h, out thumb) != 0) { thumb = IntPtr.Zero; Leave(); return; }
             if (MissionNative.DwmQueryThumbnailSourceSize(thumb, out z) != 0 || z.W < 8 || z.H < 8 || !Place(h, z, out at) || Playing(at)) { Drop(); Leave(); return; }
-            target = h; At = at; double was = now; now = Motion.Enabled ? was : 1; Paint();
+            target = h; At = at; double was = now; now = Motion.Enabled ? was : 1; Paint(); if (thumb == IntPtr.Zero) return;
             Native.SetWindowPos(plate.Handle, Lowest(), at.Left, at.Top, at.Right - at.Left, at.Bottom - at.Top, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW); Go(1);
         }
         // Nothing comes over a game.

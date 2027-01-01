@@ -60,7 +60,6 @@ namespace MacShell
             bar.Height = viewport.Height;
             bar.SmallChange = layout.CellH;
             bar.ViewportSize = bar.LargeChange = layout.Grid.Height;
-            hover.Background = layout.Light ? Theme.Hover.Light : Theme.Hover.Dark;
         }
         void ResetCatalogue()
         {
@@ -284,6 +283,8 @@ namespace MacShell
             }
             hover.Visibility = DrawIndex(chosen) < 0 ? Visibility.Hidden : Visibility.Visible;
             if (hover.Visibility != Visibility.Visible) return;
+            var tone = chosen == pressed && !dragging && !panning ? Theme.Pressed : Theme.Hover;
+            hover.Background = layout.Light ? tone.Light : tone.Dark;
             Rect r = layout.CellAt(chosen.Column);
             Canvas.SetLeft(hover, r.X / unit); Canvas.SetTop(hover, (rowTops[chosen.Row] + r.Y) / unit);
             hover.Width = r.Width / unit; hover.Height = r.Height / unit;

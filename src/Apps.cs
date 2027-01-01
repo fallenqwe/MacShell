@@ -34,7 +34,8 @@ namespace MacShell
         public static bool Loaded; public static int Version; // Version grows with every change
         public static int SmallPx, BigPx;
 
-        static int users, run, checkedAt; static DockWorker worker; static Dispatcher ui; static AppWatch watch; static DispatcherTimer wait; static bool mac; static volatile int icons;
+        static int users, checkedAt; static DockWorker worker; static Dispatcher ui; static AppWatch watch; static DispatcherTimer wait; static bool mac; static volatile int run, icons;
+        static readonly object iconLock = new object();
 
         // ---------------------------------------------------------------- life, UI thread
         public static void Acquire()
@@ -56,8 +57,14 @@ namespace MacShell
         // Called when a user of the list appears on the screen: a change that Windows did not report is found then.
         public static void Refresh() { if (users > 0 && unchecked(Environment.TickCount - checkedAt) > (Loaded ? 60000 : 3000)) Read(); }
 
-        static void OnFeatures() { if (Features.Active("icons") == mac) return; mac = !mac; foreach (var a in All) a.Small = a.Big = null; Raise(); LoadIcons(); }
-        static void OnDisplays() { int s = SmallPx, b = BigPx; Sizes(); if (s != SmallPx || b != BigPx) { foreach (var a in All) a.Small = a.Big = null; Raise(); LoadIcons(); } }
+        static void OnFeatures() { if (Features.Active("icons") == mac) return; mac = !mac; ResetIcons(); }
+        static void OnDisplays() { int s = SmallPx, b = BigPx; Sizes(); if (s != SmallPx || b != BigPx) ResetIcons(); }
+        static void ResetIcons()
+        {
+            // Never let a worker restore a previous size or style between clearing and building the new list.
+            lock (iconLock) { icons++; foreach (var a in All) a.Small = a.Big = null; }
+            Raise(); LoadIcons();
+        }
         static void Sizes()
         {
             var m = MonitorInfo.All(); if (m.Count == 0) return;
@@ -95,11 +102,12 @@ namespace MacShell
         {
             var l = new List<AppEntry>(); Guid iid = typeof(AppNative.IShellItem2).GUID, bhid = new Guid("94f60519-2850-4924-aa5a-d15e84868039"), ie = typeof(AppNative.IEnumShellItems).GUID;
             AppNative.IShellItem2 folder; Marshal.ThrowExceptionForHR(AppNative.SHCreateItemFromParsingName("shell:AppsFolder", IntPtr.Zero, ref iid, out folder));
-            object o; Marshal.ThrowExceptionForHR(folder.BindToHandler(IntPtr.Zero, ref bhid, ref ie, out o)); var e = (AppNative.IEnumShellItems)o;
+            object o = null;
             try
             {
-                object x; uint n;
-                while (e.Next(1, out x, out n) == 0 && n == 1)
+                Marshal.ThrowExceptionForHR(folder.BindToHandler(IntPtr.Zero, ref bhid, ref ie, out o)); var e = (AppNative.IEnumShellItems)o;
+                object x; uint n; int hr;
+                while ((hr = e.Next(1, out x, out n)) == 0 && n == 1)
                     try
                     {
                         var i = (AppNative.IShellItem2)x;
@@ -110,8 +118,9 @@ namespace MacShell
                         l.Add(a);
                     }
                     finally { Marshal.ReleaseComObject(x); }
+                Marshal.ThrowExceptionForHR(hr); // an interrupted enumeration is not the complete catalogue
             }
-            finally { Marshal.ReleaseComObject(e); Marshal.ReleaseComObject(folder); }
+            finally { if (o != null) Marshal.ReleaseComObject(o); Marshal.ReleaseComObject(folder); }
             return l;
         }
         static string Text(AppNative.IShellItem2 i, uint kind) { IntPtr p; if (i.GetDisplayName(kind, out p) != 0) return null; try { return Marshal.PtrToStringUni(p); } finally { Marshal.FreeCoTaskMem(p); } }
@@ -160,10 +169,11 @@ namespace MacShell
                     try
                     {
                         var p = DockIcons.App(new List<string> { a.Shell }, IntPtr.Zero, s, b); if (p[1] == null && a.IsFile) p = DockIcons.App(new List<string> { a.Target }, IntPtr.Zero, s, b);
-                        BitmapSource small = Plain(p[0]), big = Plain(p[1]); if (r != run || n != icons) return; a.Small = small; a.Big = big;
+                        BitmapSource small = Plain(p[0]), big = Plain(p[1]);
+                        lock (iconLock) { if (r != run || n != icons) return; a.Small = small; a.Big = big; }
                     }
                     catch (Exception e) { Log.Error("app icon", e); }
-                    if (++done % 35 == 0 || done == todo.Count) ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate { if (r == run) Raise(); }));
+                    if (++done % 35 == 0 || done == todo.Count) ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate { if (r == run && n == icons) Raise(); }));
                 }
                 GC.Collect(1, GCCollectionMode.Optimized); // the large source pictures
             });
@@ -238,20 +248,23 @@ namespace MacShell
             foreach (char c in s.ToLowerInvariant()) { int i = Lat.IndexOf(c), j = Rus.IndexOf(c); b.Append(i >= 0 ? Rus[i] : j >= 0 ? Lat[j] : c); }
             return b.ToString();
         }
+        static readonly string[] Latin = { "a", "b", "v", "g", "d", "e", "j", "z", "i", "i", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "h", "ts", "h", "sh", "sh", "", "i", "", "e", "u", "ia" };
         // A rough common spelling of Russian and English words: "ворд" and "Word" give the same.
         public static string Sound(string s)
         {
-            const string ru = "абвгдежзийклмнопрстуфхцчшщъыьэюя"; string[] la = { "a", "b", "v", "g", "d", "e", "j", "z", "i", "i", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "h", "ts", "h", "sh", "sh", "", "i", "", "e", "u", "ia" };
-            var b = new StringBuilder(); foreach (char c in s) { int i = ru.IndexOf(c); if (i >= 0) b.Append(la[i]); else b.Append(c); }
+            const string ru = "абвгдежзийклмнопрстуфхцчшщъыьэюя";
+            var b = new StringBuilder(); foreach (char c in s) { int i = ru.IndexOf(c); if (i >= 0) b.Append(Latin[i]); else b.Append(c); }
             string t = b.ToString().Replace("ph", "f").Replace("ck", "k").Replace("ch", "h").Replace("th", "t").Replace("x", "ks").Replace("w", "v").Replace("y", "i").Replace("q", "k");
             t = Regex.Replace(t, "c(?=[ei])", "s").Replace('c', 'k'); return Regex.Replace(t, @"([a-z])\1+", "$1");
         }
-        static string[] Split(string s) { return s.Split(new[] { ' ', '-', '_', '.', '(', ')', '[', ']', ':', ',', '/', '+', '&', '«', '»', '"' }, StringSplitOptions.RemoveEmptyEntries); }
+        static readonly char[] Delimiters = { ' ', '-', '_', '.', '(', ')', '[', ']', ':', ',', '/', '+', '&', '«', '»', '"' };
+        static string[] Split(string s) { return s.Split(Delimiters, StringSplitOptions.RemoveEmptyEntries); }
         static string Camel(string s) { return Regex.Replace(s, @"(?<=[a-zа-я0-9])(?=[A-ZА-Я])|(?<=[A-ZА-Я])(?=[A-ZА-Я][a-zа-я])", " "); }
 
         public static void Prepare(AppEntry a)
         {
-            a.Norm = Norm(a.Name); a.Sound = Sound(a.Norm); a.Words = Split(a.Norm).Concat(Split(Norm(Camel(a.Name)))).Distinct().ToArray(); a.Initials = new string(Split(a.Norm).Select(w => w[0]).ToArray());
+            a.Norm = Norm(a.Name); a.Sound = Sound(a.Norm); var words = Split(a.Norm);
+            a.Words = words.Concat(Split(Norm(Camel(a.Name)))).Distinct().ToArray(); a.Initials = new string(words.Select(w => w[0]).ToArray());
             // The file name, and for Store apps the name inside the package: "Блокнот" is also found as notepad.
             string x = a.IsFile ? Path.GetFileNameWithoutExtension(a.Target) : a.Id.Contains("!") ? Regex.Replace(a.Id, @"_.*$", "").Split('.').Last() : "";
             a.Extra = x.Length == 0 ? new string[0] : new[] { Norm(x) }.Concat(Split(Norm(Camel(x)))).Where(w => w != "windows" && w != "microsoft" && w != "app").Distinct().ToArray();

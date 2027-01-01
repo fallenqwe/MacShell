@@ -220,14 +220,20 @@ namespace MacShell
             get { if (signed == null) signed = SignedOnDisk; return signed.Value; }
             private set { if (Signed == value) return; signed = value; try { if (value) File.WriteAllText(Mark, ""); else File.Delete(Mark); } catch (Exception e) { Log.Error("telegram", e); } }
         }
-        bool keep; public bool Keep { get { return keep; } set { keep = value; if (!keep && !IsOpen && web != null) { rest.Stop(); rest.Start(); } } }
+        bool keep; public bool Keep { get { return keep; } set { keep = value; if (web != null) Retire(); } }
+        // The session can sign out in the background long after the first idle timeout.
+        void Retire() { Idle(rest, IsOpen, keep, Signed); }
+        internal static void Idle(DispatcherTimer timer, bool open, bool keep, bool signed)
+        {
+            if (open || keep && signed) timer.Stop(); else timer.Start();
+        }
         public bool Busy { get { return web != null; } }
         public void Wake() { if (!disposed && web == null) Begin(); }
         public void Click(string id) { if (ready) web.Post(id); }
         void Hear(string s)
         {
             var d = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 400000 }.DeserializeObject(s) as Dictionary<string, object>; if (d == null) return; object k, v; d.TryGetValue("kind", out k);
-            if (k as string == "account") { Account = Signed = d.TryGetValue("in", out v) && v is bool && (bool)v; if (Well != null) Well(); return; }
+            if (k as string == "account") { Account = Signed = d.TryGetValue("in", out v) && v is bool && (bool)v; Retire(); if (Well != null) Well(); return; }
             if (k as string == "people") { int x; var l = Get(d, "counts", 400).Split(',').Select(a => int.TryParse(a, out x) && x >= 0 ? x : -1).ToArray(); if (Kinds != null) Kinds(l.Length == 16 && l.All(a => a >= 0) ? l : null); return; } if (!keep || Note == null) return;
             if (k as string == "sound") Note(new TelegramNote { Sound = true }); else if (k as string == "note") Note(new TelegramNote { Id = Get(d, "id", 20), Title = Get(d, "title", 200), Body = Get(d, "body", 600), Icon = Get(d, "icon", 300000) });
         }
@@ -242,7 +248,7 @@ namespace MacShell
         }
         protected override void Opening() { rest.Stop(); if (web == null) Begin(); }
         protected override void Opened() { if (ready) web.Show(true); }
-        protected override void Closed() { try { if (ready) web.Show(false); } catch (Exception e) { Log.Error("telegram", e); End(); } finally { rest.Start(); } }
+        protected override void Closed() { try { if (ready) web.Show(false); } catch (Exception e) { Log.Error("telegram", e); End(); } finally { if (web != null) Retire(); } }
         protected override void Moved() { if (web != null) web.Moved(); }
         protected override void Focus() { if (ready) web.Focus(); }
         protected override void Fit() { if (web == null) return; RECT r; MissionNative.GetClientRect(hwnd, out r); r.Top = (int)Math.Round(Head * scale); web.Place(r); }
@@ -264,7 +270,7 @@ namespace MacShell
             win.Dispatcher.BeginInvoke(new Action(delegate { if (w != web) return; Error = true; End(); room.Child = Notice(error, "Повторить", delegate { End(); Begin(); }); }));
         }
         internal static void Outside(Uri u) { if (u.Scheme == "https" || u.Scheme == "http") MenuBarModule.Launch(u.AbsoluteUri); }
-        void End() { ready = false; Account = null; var w = web; web = null; if (w != null) w.Dispose(); if (Well != null) Well(); }
+        void End() { rest.Stop(); ready = false; Account = null; var w = web; web = null; if (w != null) w.Dispose(); if (Well != null) Well(); }
         protected override void Ended() { rest.Stop(); End(); }
     }
 

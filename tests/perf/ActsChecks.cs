@@ -29,6 +29,8 @@ namespace MacShell
             a = Acts("<toast><visual/><actions><input id='a' type='text'/><input id='b' type='text'/><action content='X' arguments='x' hint-inputId='a'/><action content='Y' arguments='y'/></actions></toast>"); Check(a.Reply == null && a.Launch == null && a.Buttons.Count == 1 && a.Buttons[0].Text == "Y", "two fields");
             a = Acts("<toast launch=''><visual/><actions><input id='a' type='text'/><action content='Go' arguments='x'/></actions></toast>"); Check(a.Reply != null && a.Reply.Text == "Go" && a.Buttons.Count == 0 && a.Launch == "", "a field without a button of its own");
             a = Acts("<toast><visual/><actions><input id='a' type='text'/><action content='Like' arguments='l'/><action content='Send' arguments='s'/></actions></toast>"); Check(a.Reply == null && a.Buttons.Count == 2, "nobody knows which one sends");
+            a = Acts("<toast><actions><input id='reply' type='text'/><input id='delay' type='selection'/><action content='Later' arguments='delay' hint-inputId='delay'/></actions></toast>");
+            Check(a.Reply == null && a.Buttons.Single().Input == "delay", "a selection button was used to send a reply");
             a = Acts(ChatToast); a.LinksOnly(); Check(a.Reply == null && a.Launch == null && a.Buttons.Count == 1 && a.Buttons[0].Text == "Сайт", "a program that takes no presses"); a = Acts("<toast launch=''><visual/><actions><input id='a' type='text'/><action content='Go' arguments='x'/></actions></toast>");
             Check(NoteActs.Activator("MacShell.Nobody") == Guid.Empty, "somebody for nobody"); Console.WriteLine("  shortcuts that say who takes the presses: " + ((System.Collections.IDictionary)typeof(NoteActs).GetField("links", Hidden).GetValue(null)).Count);
             Check(Acts("<toast><visual/></toast>").Buttons.Count == 0 && Acts("<tile/>") == null, "plain"); bool bad = false; try { Acts("<!DOCTYPE t [<!ENTITY e 'x'>]><toast>&e;</toast>"); } catch (System.Xml.XmlException) { bad = true; } Check(bad, "a DTD is read");
@@ -40,6 +42,11 @@ namespace MacShell
                 var t = new Toast { Sender = "Chat", Title = "Имя", Body = "Привет,\nкак дела", Attribution = "через Chat" }; var l = new List<Note> { new Note { Id = 1, Name = "chat", Title = "Имя", Body = "Привет, как  дела", Time = DateTime.Now.AddMinutes(-1) }, new Note { Id = 2, Name = "Chat", Title = "Имя", Body = "Привет, как дела", Time = DateTime.Now }, new Note { Id = 3, Name = "Chat", Title = "Имя", Body = "Другое", Time = DateTime.Now.AddMinutes(1) }, new Note { Id = 4, Name = "Other", Title = "Имя", Body = "Привет, как дела", Time = DateTime.Now.AddMinutes(1) } };
                 Check(BannerWindow.Find(new Toast { Sender = "Chat", Title = "Имя", Body = "Другое" }, new List<Note> { l[2], new Note { Id = 5, Name = "Chat", Title = "Имя", Body = "Другое", Time = DateTime.Now } }) == null && BannerWindow.Find(new Toast { Sender = "Chat", Title = "Имя", Body = "Текст" }, new List<Note> { new Note { Id = 6, Name = "Chat", Title = "Имя", Body = "", Time = DateTime.Now } }) == null, "two alike, or one without its text");
                 Check(BannerWindow.Find(t, l).Id == 2 && BannerWindow.Find(new Toast { Sender = "Chat", Title = "Кто", Body = "Привет" }, l) == null, "which one it is");
+                Check(BannerWindow.Find(new Toast { Sender = "Chat", Title = "Имя", Body = "Другое" }, l) == null, "an old banner answered a later message");
+                ReplyBox.Drafts[l[1].Record] = "draft"; var snapshot = new NotesAnswer(); ReplyBox.Tidy(snapshot);
+                Check(ReplyBox.Drafts.ContainsKey(l[1].Record), "no access lost a draft"); snapshot.Allowed = true; snapshot.List.Add(l[1].Copy()); ReplyBox.Tidy(snapshot);
+                Check(ReplyBox.Drafts.ContainsKey(l[1].Record), "a fresh copy lost the draft"); snapshot.List[0].Time = l[1].Time.AddSeconds(1); ReplyBox.Tidy(snapshot);
+                Check(ReplyBox.Drafts.Count == 0, "a different message inherited a draft");
                 var next = new Toast { Sender = "Chat", Title = "Анна", Body = "Давайте завтра", Reply = true };
                 var pending = new List<Note> { new Note { Id = 10, Name = "Chat", Title = "Анна", Body = "Да", Time = DateTime.Now.AddSeconds(-5), Acts = Acts(ChatToast) } };
                 Check(BannerWindow.Find(next, pending) == null, "a prefix directs the reply to another chat");
@@ -104,7 +111,7 @@ namespace MacShell
                             click(named(box(), "Отправить")); w.Close(); ToastPump(350); open();
                             Check(named(w.List, "Отправляется…") != null, "it can be sent twice"); s.Allow.Set();
                             wait("a failure after closing", () => which != null);
-                            Check(which.Id == 1 && ReplyBox.Drafts[1] == "Потом", "a failure without the text");
+                            Check(which.Id == 1 && ReplyBox.Drafts[which.Record] == "Потом", "a failure without the text");
                             var retry = named(w.List, "Ответить…"); Check(retry != null && retry.IsEnabled && named(w.List, "Отправляется…") == null, "retry stays disabled after a failure");
                             click(retry); Check(box().Text == "Потом", "the restored answer is empty"); box().Cancel();
                         }

@@ -68,6 +68,9 @@ namespace MacShell
                 !UpdateRelease.Cdn(new Uri("https://localhost/")) && !UpdateRelease.Cdn(null), "untrusted redirect");
             var status = new UpdateStatus { Checked = DateTime.UtcNow };
             Check(!status.Due(DateTime.UtcNow.AddHours(23)) && status.Due(DateTime.UtcNow.AddHours(25)), "daily interval");
+            var tomorrow = status.Checked.AddDays(1);
+            Check(status.Next(tomorrow.AddMinutes(-3)) == TimeSpan.FromMinutes(3) && status.Next(tomorrow.AddTicks(-1)) == TimeSpan.FromSeconds(1), "check near the daily boundary");
+            Check(new UpdateStatus().Next(tomorrow) == TimeSpan.FromHours(2), "missing update cache caused a tight retry loop");
             Check(!string.IsNullOrWhiteSpace(UpdateRelease.LocalNotes), "offline notes");
             Check(UpdateService.Preview("\n- First change\n- Second") == "First change", "notice preview");
             Check(UpdateService.Preview(new string('x', 91) + "🙂" + new string('y', 40)) == new string('x', 91) + "…", "notice surrogate pair");

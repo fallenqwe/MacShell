@@ -82,7 +82,7 @@ namespace MacShell
             if (still == null) Soon(landed ? 150 : 1);
             if (up && Native.IsWindow(h)) Behind(h, Native.GetForegroundWindow());
         }
-        static void Uncover() { var s = still; still = null; if (s != null) { s.Ended = null; s.End(); } }
+        static bool arrived; static void Uncover() { var s = still; still = null; arrived = false; if (s != null) { s.Ended = null; s.End(); } }
         // Once per reason: without the picture Windows animates by itself, or not at all.
         static void Say(string why) { if (told.Contains(why + ";")) return; told += why + ";"; Log.Write("genie: not used, " + why); }
         static void OnFullscreen()
@@ -152,12 +152,15 @@ namespace MacShell
             {
                 IntPtr h = window; if (!Native.IsWindow(h)) { Kill(); return; }
                 now = Phase.Landing; answered = false; clock.Restart();
-                if (still != null && still.Source == h && still.Ready) { var s = still; s.Ended = delegate { if (still == s) { still = null; Soon(1); } }; s.Cover(scene.Dock); } else Uncover();
                 // Another window was asked for in the meantime: that one stays in front.
                 IntPtr other = Native.GetForegroundWindow();
-                if (passed || (other != front && other != h)) Behind(h, other);
-                else if (Shell.Activated != h) Behind(h, Shell.Activated);
-                else Shell.Activate(h);
+                if (passed || (other != front && other != h)) { Uncover(); Behind(h, other); }
+                else if (Shell.Activated != h) { Uncover(); Behind(h, Shell.Activated); }
+                else
+                {
+                    if (still != null && still.Source == h && still.Ready) { var s = still; s.Ended = delegate { if (still == s) { still = null; Soon(1); } }; s.Cover(scene.Dock); } else Uncover();
+                    Shell.Activate(h);
+                }
                 Wait(4); return;
             }
             if (now == Phase.Landing)
@@ -208,7 +211,10 @@ namespace MacShell
         static void Follow()
         {
             IntPtr h = Shell.Foreground; if (now == Phase.Up && h != front && h != window) passed = true;
-            if (still != null && now == Phase.Idle && h != still.Source && h != front && h != IntPtr.Zero) Uncover(); // another window may be over it
+            // Another window may be over it. The one that was in front before does not count until ours has been there: a late notice may still name it.
+            // During the rise even a notice for the minimised window can be stale.
+            if (still != null && h == still.Source && (now != Phase.Up || Native.GetForegroundWindow() == h)) arrived = true;
+            else if (still != null && now != Phase.Up && h != IntPtr.Zero && (arrived || h != front)) Uncover();
             if (h == watched && hook != IntPtr.Zero) { Remember(h); return; }
             Unhook(); watched = h; Soon(30); if (h == IntPtr.Zero || Full(h)) return;
             uint pid, tid = Native.GetWindowThreadProcessId(h, out pid);
@@ -384,9 +390,13 @@ namespace MacShell
         public void Unload()
         {
             if (thumbs.Count == 0) return; owner = IntPtr.Zero;
-            foreach (var c in cells) c.Children.RemoveAll(); Commit();
-            foreach (var x in pictures) Marshal.FinalReleaseComObject(x); foreach (IntPtr x in thumbs) GenieNative.DwmUnregisterThumbnail(x);
-            pictures.Clear(); thumbs.Clear(); Commit();
+            try { foreach (var c in cells) c.Children.RemoveAll(); Commit(); }
+            finally
+            {
+                try { foreach (var x in pictures) Marshal.FinalReleaseComObject(x); }
+                finally { foreach (IntPtr x in thumbs) GenieNative.DwmUnregisterThumbnail(x); pictures.Clear(); thumbs.Clear(); }
+            }
+            Commit();
         }
         public void Dispose()
         {

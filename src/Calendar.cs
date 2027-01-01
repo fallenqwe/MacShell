@@ -123,7 +123,7 @@ namespace MacShell
         // In order, those from "from" to "to"; the start itself always counts as the first one.
         public IEnumerable<DateTime> Dates(DateTime start, DateTime from, DateTime to)
         {
-            if (start >= from && start <= to) yield return start; if (odd) yield break;
+            if (start >= from && start <= to) yield return start; if (odd || count == 1 || start >= to || until < from) yield break;
             if (to > until) to = until; if (to.Year > 9000) to = new DateTime(9000, 1, 1); int n = 0, made = 1;
             // Without a number of times there is no need to go through all the years since the first one.
             if (count == 0 && from > start) { double gone = every == Every.Day ? (from - start).TotalDays : every == Every.Week ? (from - start).TotalDays / 7 : every == Every.Month ? (from.Year - start.Year) * 12 + from.Month - start.Month : from.Year - start.Year; n = Math.Max(0, (int)(gone / step) - 2); }
@@ -137,7 +137,7 @@ namespace MacShell
                     case Every.Month: a = new DateTime(start.Year, start.Month, 1).AddMonths(n * step); set = Month(a, start); break;
                     default:
                         a = new DateTime(start.Year, 1, 1).AddYears(n * step);
-                        if (months.Count == 0 && dates.Count == 0 && days.Count > 0) set = Named(a, a.AddYears(1)); // "the 20th Monday of the year"
+                        if (months.Count == 0 && days.Count > 0) { set = Named(a, a.AddYears(1)); if (dates.Count > 0) set = set.Intersect(Fits(a, a.AddYears(1), false)).ToList(); } // "the 20th Monday of the year"
                         else set = (months.Count > 0 ? months.Where(m => m >= 1 && m <= 12).Distinct().OrderBy(m => m) : dates.Count > 0 ? Enumerable.Range(1, 12) : (IEnumerable<int>)new[] { start.Month }).SelectMany(m => Month(a.AddMonths(m - 1), start)).ToList();
                         break;
                 }
@@ -153,6 +153,7 @@ namespace MacShell
         List<DateTime> Month(DateTime a, DateTime start)
         {
             if (months.Count > 0 && !months.Contains(a.Month)) return new List<DateTime>(); var b = a.AddMonths(1);
+            if (dates.Count > 0 && days.Any(x => x.Key != 0)) return Fits(a, b, false).Intersect(Named(a, b)).ToList();
             if (dates.Count > 0) return Fits(a, b, true); if (days.Count > 0) return Named(a, b);
             return start.Day <= DateTime.DaysInMonth(a.Year, a.Month) ? new List<DateTime> { a.AddDays(start.Day - 1) } : new List<DateTime>();
         }
@@ -178,7 +179,7 @@ namespace MacShell
     }
 
     // ==================================================================== the format
-    class CalLine { public string Name, Value; public Dictionary<string, string> With = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); public string Get(string k) { string v; return With.TryGetValue(k, out v) ? v : null; } }
+    class CalLine { public string Name, Value; public Dictionary<string, string> With; public string Get(string k) { string v; return With != null && With.TryGetValue(k, out v) ? v : null; } }
     class CalPart
     {
         public string Name = ""; public readonly List<CalLine> Lines = new List<CalLine>(); public readonly List<CalPart> Parts = new List<CalPart>();
@@ -214,14 +215,15 @@ namespace MacShell
                 try
                 {
                     var s = new CalSeries { Id = p.Text("UID") ?? "", Title = Clean(p.Text("SUMMARY"), 300), Place = Clean(p.Text("LOCATION"), 300), Info = CalDetails.Of(p, owner) };
-                    DateTime at, end; bool date, utc; var b = p.Line("DTSTART"); if (b == null || !Time(b.Value, out at, out date, out utc)) continue;
+                    var id = p.Line("RECURRENCE-ID"); bool off = string.Equals(p.Text("STATUS"), "CANCELLED", StringComparison.OrdinalIgnoreCase) || Declined(p, owner);
+                    // A cancellation may only name the original instance, without a DTSTART.
+                    DateTime at, end; bool date, utc; var b = off ? id : p.Line("DTSTART"); if (b == null || !Time(b.Value, out at, out date, out utc)) continue;
                     s.AllDay = date; s.Zone = utc ? CalZone.Of(TimeZoneInfo.Utc) : zone(b); s.Start = at;
                     var e = p.Line("DTEND"); TimeSpan length; bool endDate, endUtc;
                     if (e != null && Time(e.Value, out end, out endDate, out endUtc)) s.Long = date ? end.Date - at.Date : (endUtc ? end : zone(e).Utc(end)) - s.Zone.Utc(at);
                     else if (Span(p.Text("DURATION"), out length)) s.Long = length; else s.Long = date ? TimeSpan.FromDays(1) : TimeSpan.Zero;
                     if (s.Long < TimeSpan.Zero) s.Long = TimeSpan.Zero; if (date && s.Long < TimeSpan.FromDays(1)) s.Long = TimeSpan.FromDays(1);
                     // One of the repetitions that was moved, changed or cancelled: the series leaves it out, and it comes as an event of its own.
-                    var id = p.Line("RECURRENCE-ID"); bool off = string.Equals(p.Text("STATUS"), "CANCELLED", StringComparison.OrdinalIgnoreCase) || Declined(p, owner);
                     if (id != null && Time(id.Value, out at, out date, out utc)) changed.Add(new KeyValuePair<string, KeyValuePair<long, bool>>(s.Id, new KeyValuePair<long, bool>(date ? at.Date.Ticks : (utc ? at : zone(id).Utc(at)).Ticks, date)));
                     if (off) continue;
                     if (id == null)
@@ -256,6 +258,7 @@ namespace MacShell
                 try
                 {
                     var a = from.AddDays(-2) - s.Long; var b = to.AddDays(2); // no two zones are further apart
+                    if (s.Rule == null && s.More.Count == 0 && (s.Start < a || s.Start > b)) continue;
                     IEnumerable<DateTime> times = s.Rule != null ? s.Rule.Dates(s.Start, a, b) : new[] { s.Start }; if (s.More.Count > 0) times = times.Concat(s.More).Distinct();
                     foreach (var t in times)
                     {
@@ -296,10 +299,11 @@ namespace MacShell
         // Null: this is not a calendar.
         static CalPart Read(string text)
         {
-            CalPart root = null; var stack = new Stack<CalPart>();
+            // The same guests are written out again at every event. Nothing changes a line, so equal ones are kept once: a busy calendar of a few years has 80 000 of them.
+            CalPart root = null; var stack = new Stack<CalPart>(); var known = new Dictionary<string, CalLine>();
             foreach (string raw in Whole(text))
             {
-                var l = Line(raw); if (l == null) continue;
+                CalLine l; if (!known.TryGetValue(raw, out l)) known[raw] = l = Line(raw); if (l == null) continue;
                 if (l.Name == "BEGIN") { var p = new CalPart { Name = l.Value.Trim().ToUpperInvariant() }; if (stack.Count > 0) stack.Peek().Parts.Add(p); else if (root == null && p.Name == "VCALENDAR") root = p; else return root; if (stack.Count > 16) return null; stack.Push(p); }
                 else if (l.Name == "END") { if (stack.Count > 0) stack.Pop(); } else if (stack.Count > 0) stack.Peek().Lines.Add(l);
             }
@@ -317,7 +321,7 @@ namespace MacShell
             bool quoted = false; int colon = -1, from = 0; var parts = new List<string>();
             for (int i = 0; i < s.Length; i++) { char c = s[i]; if (c == '"') quoted = !quoted; else if (!quoted && (c == ';' || c == ':')) { parts.Add(s.Substring(from, i - from)); from = i + 1; if (c == ':') { colon = i; break; } } }
             if (colon < 0) return null; var l = new CalLine { Name = parts[0].ToUpperInvariant(), Value = s.Substring(colon + 1) };
-            foreach (string p in parts.Skip(1)) { int eq = p.IndexOf('='); if (eq > 0) l.With[p.Substring(0, eq)] = p.Substring(eq + 1).Trim('"'); } return l;
+            foreach (string p in parts.Skip(1)) { int eq = p.IndexOf('='); if (eq > 0) { if (l.With == null) l.With = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); l.With[p.Substring(0, eq)] = p.Substring(eq + 1).Trim('"'); } } return l;
         }
     }
 
@@ -331,15 +335,33 @@ namespace MacShell
         public const int Most = 8; internal const long MaxBytes = 32 * 1024 * 1024;
         internal static string FileName { get { return Path.Combine(Log.Dir, "calendar.dat"); } }
         public static DateTime Stamp() { try { return File.GetLastWriteTimeUtc(FileName); } catch (Exception) { return DateTime.MinValue; } }
-        public static List<CalendarLink> Load()
+        public static List<CalendarLink> Load(bool retry = false)
         {
-            try
+            try { return Read(false); }
+            catch (Exception e)
             {
-                string s = Exchange.Read(FileName); if (string.IsNullOrEmpty(s)) return new List<CalendarLink>();
-                s = Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(s), null, DataProtectionScope.CurrentUser));
-                return s.Split('\n').Select(l => l.Split('\t')).Where(a => a.Length == 2 && Check(a[0]) == a[0]).Select(a => new CalendarLink { Url = a[0], Name = a[1] }).Take(Most).ToList();
+                Log.Write("calendar: the saved address cannot be read: " + e.GetType().Name);
+                if (retry && (e is IOException || e is UnauthorizedAccessException)) return null;
+                return new List<CalendarLink>();
             }
-            catch (Exception e) { Log.Write("calendar: the saved address cannot be read: " + e.GetType().Name); return new List<CalendarLink>(); }
+        }
+        // A file that cannot be opened now must not turn an edit into a replacement of the whole list. One that can never be read again, such as
+        // one from another PC, is put aside (it stays encrypted), or no calendar could be connected any more.
+        static List<CalendarLink> Read(bool editing)
+        {
+            string s = Exchange.Read(FileName); if (string.IsNullOrEmpty(s)) return new List<CalendarLink>();
+            try { s = Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(s), null, DataProtectionScope.CurrentUser)); }
+            catch (Exception e) when (editing && (e is CryptographicException || e is FormatException)) { File.Copy(FileName, FileName + ".bad", true); return new List<CalendarLink>(); }
+            var lines = s.Split('\n'); var links = lines.Select(l => l.Split('\t')).Where(a => a.Length == 2 && Check(a[0]) == a[0]).Select(a => new CalendarLink { Url = a[0], Name = a[1] }).Take(Most).ToList();
+            if (editing && lines.Length != links.Count) File.Copy(FileName, FileName + ".bad", true);
+            return links;
+        }
+        internal static void Edit(CalendarLink link, bool remove)
+        {
+            var links = Read(true);
+            if (remove) { if (links.RemoveAll(x => x.Url == link.Url) == 0) return; }
+            else { if (links.Any(x => x.Url == link.Url)) return; if (links.Count >= Most) throw new InvalidOperationException(); links.Add(link); }
+            Save(links);
         }
         public static void Save(List<CalendarLink> l)
         {
@@ -413,8 +435,10 @@ namespace MacShell
         // The settings window, a process of its own, has added or removed an address.
         static void Check()
         {
-            if (timer == null) return; var at = CalendarLinks.Stamp(); if (at == stamp) return; stamp = at; run++; busy = false; fails = 0;
-            var old = held; held = CalendarLinks.Load().Select(l => old.FirstOrDefault(h => h.Url == l.Url) ?? new Held { Url = l.Url }).ToList(); pages.Clear();
+            if (timer == null) return; var at = CalendarLinks.Stamp(); if (at == stamp) return;
+            var links = CalendarLinks.Load(retry: true); if (links == null) return; // Retry the same stamp after a sharing violation.
+            stamp = at; run++; busy = false; fails = 0;
+            var old = held; held = links.Select(l => old.FirstOrDefault(h => h.Url == l.Url) ?? new Held { Url = l.Url }).ToList(); pages.Clear();
             // Stop reminders for removed calendars immediately, even while the remaining ones are offline.
             if (held.Count == 0) reminders.Clear(); else { Plan(true); Load(); } Tell();
         }

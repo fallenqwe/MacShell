@@ -94,7 +94,7 @@ namespace MacShell
         void ReadRadios()
         {
             int change = wifi.Changes + bluetooth.Changes;       // a read that began before a switch shows the old state
-            Run("radios", 3000, system.Radios, r => { if (change == wifi.Changes + bluetooth.Changes) ShowRadios(r); },
+            Run("radios", 3000, system.Radios, r => { if (change == wifi.Changes + bluetooth.Changes) ShowRadios(r, true); },
                 () => { foreach (var x in new[] { wifi, bluetooth }) if (!x.Busy && x.On == null) x.Sub("Не отвечает"); });
         }
 
@@ -129,16 +129,17 @@ namespace MacShell
         void ShowNet(CcNet n)
         {
             lastNet = n; net.Glyph(n.Kind == "wifi" ? "\uE701" : n.Kind == "ethernet" ? "\uE839" : "\uF384"); net.On = n.Kind == "wifi" || n.Kind == "ethernet";
-            net.Sub(n.Text); if (lastRadios != null) ShowRadios(lastRadios); Resized();
+            net.Sub(n.Text); if (lastRadios != null) ShowWifi(lastRadios.Wifi); Resized();
         }
-        void ShowRadios(CcRadios r)
+        void ShowWifi(bool? on) { wifi.Set(on, on != true ? null : lastNet == null || lastNet.Wifi == null ? "Не подключён" : lastNet.Wifi); }
+        void ShowRadios(CcRadios r, bool fresh = false)
         {
             lastRadios = r; if (armed != null && (armed == wifi ? r.Wifi : r.Bluetooth) != true) Disarm(); // switched off by someone else
-            wifi.Set(r.Wifi, r.Wifi != true ? null : lastNet == null || lastNet.Wifi == null ? "Не подключён" : lastNet.Wifi);
+            ShowWifi(r.Wifi);
             bluetooth.Set(r.Bluetooth, r.Bluetooth != true ? null : lastDevices == null || lastDevices.Count == 0 ? "Включён" : string.Join(", ", lastDevices));
             Resized();
             if (r.Bluetooth != true) { lastDevices = null; return; }
-            Run("devices", 5000, system.BluetoothDevices, d => { lastDevices = d; if (bluetooth.On == true) bluetooth.Set(true, d.Count == 0 ? "Включён" : string.Join(", ", d)); Resized(); }, delegate { });
+            if (fresh) Run("devices", 5000, system.BluetoothDevices, d => { if (bluetooth.On != true) return; lastDevices = d; bluetooth.Set(true, d.Count == 0 ? "Включён" : string.Join(", ", d)); Resized(); }, delegate { });
         }
 
         // Switching off takes a second click: it can cut the connection or the headphones, and the mouse may be a Bluetooth one.
@@ -425,7 +426,8 @@ namespace MacShell
         void PaintPlay(CcMusic m) { playGlyph.Text = m.Playing ? "\uF8AE" : "\uF5B0"; AutomationProperties.SetName(play, m.Playing ? "Пауза" : "Играть"); }
         void ShowMusic(CcMusic m)
         {
-            bool cut = (m == null) != (nowPlaying == null) || nowPlaying == null; nowPlaying = lastMusic = m;
+            if (m == null && music.Visibility == Visibility.Collapsed) return;
+            bool cut = (m == null) != (nowPlaying == null); nowPlaying = lastMusic = m;
             music.Visibility = m == null ? Visibility.Collapsed : Visibility.Visible;
             if (m != null)
             {

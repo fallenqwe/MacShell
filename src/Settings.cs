@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.17.7.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.17.8.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -509,12 +509,13 @@ namespace MacShell
             return new Border { Background = Rail, CornerRadius = new CornerRadius(6), Padding = new Thickness(1), Child = seg, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         }
         // A button that opens a list.
+        internal static bool CanReopen(int now, int? closed) { return !closed.HasValue || unchecked((uint)(now - closed.Value)) > 250; }
         static FrameworkElement Choice(string[] options, int now, string name, Action<int> pick)
         {
             var d = new DockPanel(); var v = new MacText { Text = "\uE70D", FontFamily = Theme.Icons, FontSize = 9, Foreground = Theme.SubText, VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(v, Dock.Right); d.Children.Add(v);
             var t = Label(options[Math.Max(0, now)], 12.5, Theme.Text); t.TextWrapping = TextWrapping.NoWrap; t.TextTrimming = TextTrimming.CharacterEllipsis; t.TipWhenTrimmed = true; d.Children.Add(t);
-            var list = new StackPanel { Margin = new Thickness(5), MinWidth = 170 }; var pop = new Popup { StaysOpen = false, AllowsTransparency = true, Placement = PlacementMode.Bottom, VerticalOffset = 3 }; int closed = 0; pop.Closed += delegate { closed = Environment.TickCount; };
-            var b = Flat(d, Push, new Thickness(10, 4, 10, 4), 6, name + ": " + options[Math.Max(0, now)], delegate { if (unchecked(Environment.TickCount - closed) > 250) pop.IsOpen = true; }); // the click that closes the list must not open it again
+            var list = new StackPanel { Margin = new Thickness(5), MinWidth = 170 }; var pop = new Popup { StaysOpen = false, AllowsTransparency = true, Placement = PlacementMode.Bottom, VerticalOffset = 3 }; int? closed = null; pop.Closed += delegate { closed = Environment.TickCount; };
+            var b = Flat(d, Push, new Thickness(10, 4, 10, 4), 6, name + ": " + options[Math.Max(0, now)], delegate { if (CanReopen(Environment.TickCount, closed)) pop.IsOpen = true; }); // the click that closes the list must not open it again
             for (int i = 0; i < options.Length; i++)
             {
                 int n = i; var row = new Grid(); row.Children.Add(new MacText { Text = i == now ? "\u2713" : "", FontSize = 12, Foreground = Theme.Text }); var l = Label(options[i], 13, Theme.Text); l.Margin = new Thickness(18, 0, 0, 0); row.Children.Add(l);

@@ -117,7 +117,7 @@ namespace MacShell
         static readonly Tone selected = Theme.Duo(0xFF515154, 0xFFFFFFFF);
         static readonly Tone purple = Theme.Duo(0xFFD0BAFF, 0xFF6A3FCB);
         CcMusic music;
-        bool busy, changing, searchPending;
+        bool busy, changing, searchPending, filterPending;
         SpotifyKind tab, previous, sourceTab;
         string lastQuery, sourceQuery;
         int visible;
@@ -144,13 +144,7 @@ namespace MacShell
             scroll = new ScrollViewer { Content = rows, Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
             Children.Add(scroll);
-            filter.Tick += delegate
-            {
-                filter.Stop();
-                if (Page != null && !busy && Search.Text.Trim().Length == 0 && Page.Filter.Length > 0)
-                    request(SpotifyAction.Filter, null);
-                else if (!busy) Render();
-            };
+            filter.Tick += delegate { Filter(); };
             Search.PreviewKeyDown += (s, e) =>
             {
                 if (e.Key == Key.Enter && tab == SpotifyKind.Track) { e.Handled = true; SearchAll(); }
@@ -166,12 +160,20 @@ namespace MacShell
             Reset();
         }
 
+        void Filter()
+        {
+            filter.Stop(); filterPending = busy;
+            if (busy) return;
+            if (Page != null && Search.Text.Trim().Length == 0 && Page.Filter.Length > 0)
+                request(SpotifyAction.Filter, null);
+            else Render();
+        }
         internal void SearchAll()
         {
             if (busy) { searchPending = true; return; }
             searchPending = false;
             if (tab != SpotifyKind.Track || Page == null || !Page.CanFilter || Page.Filter == Search.Text.Trim()) return;
-            filter.Stop(); request(SpotifyAction.Filter, null);
+            filter.Stop(); filterPending = false; request(SpotifyAction.Filter, null);
         }
 
         void Top(FrameworkElement v) { SetDock(v, Dock.Top); Children.Add(v); }
@@ -236,7 +238,7 @@ namespace MacShell
 
         void SetText(string value)
         {
-            filter.Stop(); changing = true; Search.Text = value ?? ""; changing = false;
+            filter.Stop(); filterPending = false; changing = true; Search.Text = value ?? ""; changing = false;
         }
         internal void Loading(SpotifyAction action, SpotifyItem item)
         {
@@ -298,13 +300,15 @@ namespace MacShell
         {
             busy = false;
             rows.IsEnabled = context.IsEnabled = tabs.IsEnabled = Page != null;
+            // The debounce timer may have expired while the old page was disabled.
             if (searchPending) SearchAll();
+            if (filterPending) Filter();
         }
 
         internal void Show(SpotifyPage page, SpotifyAction action)
         {
             notice.Visibility = Visibility.Collapsed;
-            if (action == SpotifyAction.PlayTrack || action == SpotifyAction.PlayList) { Render(true); return; }
+            if (action == SpotifyAction.PlayTrack || action == SpotifyAction.PlayList) { if (!filterPending) Render(true); return; }
             if (action == SpotifyAction.Open)
             {
                 previous = sourceTab; lastQuery = sourceQuery ?? "";
@@ -325,11 +329,11 @@ namespace MacShell
             }
             if (action == SpotifyAction.Open) openedHere = true;
             if (action == SpotifyAction.Back || action == SpotifyAction.Home || action == SpotifyAction.Read) openedHere = false;
-            filter.Stop(); sourceQuery = null; Page = page;
+            filter.Stop(); filterPending = false; sourceQuery = null; Page = page;
             Tabs(); Render();
             // A clear while the remote filter is still running must also clear
             // that filter once its result arrives.
-            if (action == SpotifyAction.Filter && Search.Text.Trim().Length == 0 && page.Filter.Length > 0)
+            if (Search.Text.Trim().Length == 0 && page.Filter.Length > 0)
             { filter.Stop(); filter.Start(); }
             if (IsVisible) (action == SpotifyAction.Back ? Motion.Previous : Motion.Next).Play(rows);
         }

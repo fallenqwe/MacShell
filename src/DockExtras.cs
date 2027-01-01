@@ -89,7 +89,7 @@ namespace MacShell
             if (stopped) { walking = false; return; } var l = cells.Where(i => i.Kind != Kind.Sep).ToList(); if (l.Count == 0) return;
             if (walk == null)
             {
-                if (what == 'x' || step == 0 && what != 'h' && what != 'e') return; CloseTiles(); if (menu != null) menu.Dismiss(); StartModule.Dismiss(); called = true; callTimer.Stop(); SetVisible(true); if (hide) Show(true); // out of hiding and over a full-screen program
+                if (what == 'x' || step == 0 && what != 'h' && what != 'e') return; CloseTiles(); if (menu != null) menu.Dismiss(); StartModule.Dismiss(); stay = null; flyout = false; called = true; callTimer.Stop(); SetVisible(true); if (hide) Show(true); // out of hiding and over a full-screen program
                 if (walkTimer == null) walkTimer = Timer(60, WalkTick); Pressing(); walkTimer.Start(); walk = step < 0 ? l[l.Count - 1] : apps.Count > 0 ? apps[0] : l[0]; step = 0; // the first program, as Windows does
             }
             if (what == 'x') { EndWalk(); return; }
@@ -155,7 +155,7 @@ namespace MacShell
         }
         static bool Known(IEnumerable<DockPin> pins, string file)
         {
-            string path = file, args = null, id = null; if (file.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) { var e = JumpList.Shortcut(file, out id); path = e.Path; args = e.Args; }
+            string path = file, args = null, id = null; if (file.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) { var e = JumpList.Shortcut(file, out id); if (e == null) return false; path = e.Path; args = e.Args; }
             bool store = id != null && id.Contains("!"); return pins.Any(p => store ? Same(p.Aumid, id) : p.Target != null && Same(p.Target, path) && Same(p.Args ?? "", args ?? ""));
         }
         void Add(List<DockPin> l, int slot)
@@ -262,10 +262,16 @@ namespace MacShell
         static readonly Pen ProgressEdge = FrozenPen(Theme.Frozen(110, 255, 255, 255)); DispatcherTimer progressTimer;
         internal static void ProgressChanged() { var d = current; if (d == null || d.stopped) return; d.Kick(); d.RefreshTiles(); foreach (var m in d.mirrors) { m.Kick(); m.RefreshTiles(); } }
         // One for all windows of the icon: a failed one before a paused one before one that goes on.
-        internal static TaskProgress Best(IEnumerable<TaskProgress> l) { return l.Where(p => p != null && p.State != 0).OrderBy(p => p.State == 4 ? 0 : p.State == 8 ? 1 : p.State == 2 ? 2 : 3).ThenByDescending(p => p.Value).FirstOrDefault(); }
+        static int Rank(TaskProgress p) { return p.State == 4 ? 0 : p.State == 8 ? 1 : p.State == 2 ? 2 : 3; }
+        internal static TaskProgress Best(IEnumerable<TaskProgress> l)
+        {
+            TaskProgress best = null;
+            foreach (var p in l) if (p != null && p.State != 0 && (best == null || Rank(p) < Rank(best) || (Rank(p) == Rank(best) && p.Value > best.Value))) best = p;
+            return best;
+        }
         void DrawProgress(DrawingContext dc, Item i, double x, double y, double size)
         {
-            var p = Best(i.Wins.Select(w => TaskBand.Of(w.Handle))); if (p == null) return;
+            var p = i.Wins.Count == 1 ? TaskBand.Of(i.Wins[0].Handle) : Best(i.Wins.Select(w => TaskBand.Of(w.Handle))); if (p == null || p.State == 0) return;
             double s = size / Icon, wide = 40 * s, h = 7 * s, l = x + (size - wide) / 2, t = y + size - 13 * s; var bed = new Rect(l, t, wide, h); dc.DrawRoundedRectangle(ProgressBed, ProgressEdge, bed, h / 2, h / 2);
             double pad = 1.5 * s, room = wide - 2 * pad, tall = h - 2 * pad; Rect done;
             if (p.State == 1) { double at = clock.Elapsed.TotalSeconds * 0.55 % 1, part = room * 0.34; done = new Rect(l + pad + (room - part) * (0.5 - 0.5 * Math.Cos(at * 2 * Math.PI)), t + pad, part, tall); Again(); } // it does not say how much is left

@@ -15,6 +15,7 @@ namespace MacShell
         static MonitorInfo Display(string name, int left, bool first) { return new MonitorInfo { Device = name, Scale = 1, Primary = first, Bounds = new RECT { Left = left, Right = left + 1920, Bottom = 1080 } }; }
         static void WidgetOptions()
         {
+            ChatWidgetOptions();
             var original = Config.Only; Config.Only = null;
             try
             {
@@ -104,12 +105,55 @@ namespace MacShell
             Check(DockModule.Stays(false, false, true, false), "the Dock goes by itself"); Check(DockModule.Stays(true, true, true, false), "a press on the Dock closes it"); Check(!DockModule.Stays(true, false, true, false), "a press in the game leaves the Dock there");
             Check(!DockModule.Stays(false, true, false, false), "the Dock stays after another program has come to the front"); Check(DockModule.Stays(true, false, false, true), "the Dock goes while its own menu is in front");
 
+            var dock = new DockButtons(); var menu = new DockButtons(); var mirror = new DockButtons();
+            dock.Since(false); menu.Since(false); mirror.Since(false);
+            Check(!DockButtons.Record(1) && dock.Since(false) && menu.Since(false) && mirror.Since(false), "a held-button check swallowed a short click");
+            Check(!menu.Since(false) && !dock.Since(false) && !mirror.Since(false), "a short click was repeated");
+            Check(menu.Since(DockButtons.Record(1)) && dock.Since(false) && mirror.Since(false), "the menu took the click from a Dock");
+            Check(dock.Since(DockButtons.Record(0x8000)) && dock.Since(DockButtons.Record(0x8000)), "a held button was released");
+            Check(!dock.Since(true, true) && !dock.Since(false, true) && dock.Since(true, true), "dragging out of a flyout counted as a second press");
+
+            var game = new IntPtr(51); var stay = new DockModule.Lingering(game);
+            stay.LeaveLaunchpad(100);
+            Check(!stay.Keep(100, true, true, true, false), "the Dock stays over the game without a press on a widget");
+            stay.Press(1000);
+            Check(stay.Keep(3000, true, false, false, false), "the Dock goes between two presses on a widget");
+            stay.Press(3050);
+            Check(stay.Keep(9000, true, false, false, false) && stay.Keep(9500, true, false, true, false), "the Dock goes after the second press");
+            Check(stay.Keep(10999, false, false, true, false) && !stay.Keep(11000, false, false, true, false), "time away from the Dock");
+            Check(!stay.Keep(11050, true, false, true, false), "returning after the timeout revived a dismissed Dock");
+            stay = new DockModule.Lingering(game); stay.Press(20000);
+            Check(stay.Keep(20050, true, false, false, false) && !stay.Keep(20100, false, true, false, false) && !stay.Keep(20150, true, false, true, false), "a quick press in the game leaves the Dock there");
+            stay = new DockModule.Lingering(game); stay.Press(30000);
+            Check(stay.Keep(31000, false, true, true, true) && stay.Keep(40000, false, true, false, true), "the Dock goes while the volume is dragged");
+            Check(stay.Keep(41499, false, false, true, false) && !stay.Keep(41500, false, false, false, false), "time away after releasing the volume");
+            stay = new DockModule.Lingering(game); stay.Press(50000);
+            Check(stay.Keep(57999, true, false, false, false) && !stay.Keep(58000, true, false, false, false), "idle mouse timeout");
+            stay = new DockModule.Lingering(game); stay.Press(60000); stay.LeaveLaunchpad(70000);
+            Check(stay.Keep(71499, false, false, false, false) && !stay.Keep(71500, false, false, false, false), "first volume drag outlasted Launchpad's wait for release");
+
             var slot = typeof(DockModule).GetField("current", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic); var before = slot.GetValue(null);
             var d = new DockModule(); at.Handle = new IntPtr(1); Set(d, "mon", at); Set(d, "visible", true); Set(d, "callTimer", new DispatcherTimer()); Func<string> state = () => (bool)Get(d, "called") + " " + (bool)Get(d, "peek");
             try
             {
                 slot.SetValue(null, d);
+                Action tick = () => typeof(DockModule).GetMethod("Uncall", Fields).Invoke(d, null);
+                DockModule.Call(at, game); d.IslandPressed(); DockModule.WindowOpened(at);
+                Set(d, "calledFrom", true); Set(d, "calledAt", Environment.TickCount);
+                tick();
+                Check(state() == "False False", "a closed flyout left the Dock over the game during the click grace period");
+                DockModule.Call(at, game); d.IslandPressed();
+                typeof(DockModule).GetMethod("OnForeground", Fields).Invoke(d, null); tick();
+                Check(state() == "False False", "Alt+Tab to another screen left the Dock over the game");
+                DockModule.Call(at, game); d.IslandPressed(); d.LeaveCalled(true);
+                Check(state() == "False False", "Win while Launchpad was waiting for release left the Dock up");
+                DockModule.Call(at, game); d.IslandPressed(); Check(DockModule.ReturnToGame() && state() == "False False" && !DockModule.ReturnToGame(), "Win did not dismiss the lingering Dock exactly once");
+                DockModule.Call(at); d.IslandPressed(); Check(Get(d, "stay") == null, "ordinary auto-hide uses the game timeouts");
                 Check(DockModule.Peek(at) && state() == "True True", "the key does not bring the Dock: " + state()); DockModule.Call(at); Check(state() == "True False", "the menu opened from the Dock goes with it: " + state());
+                Check(DockModule.Peek(at), "peek after Launchpad"); d.IslandPressed();
+                Check(DockModule.Peek(at) && state() == "False False", "a press on a widget kept peek after Win");
+                Check(DockModule.Peek(at), "peek with a flyout"); DockModule.WindowOpened(at); tick();
+                Check(state() == "False False", "peek outlived its flyout");
                 Check(DockModule.Peek(at), "second peek");
                 typeof(DockModule).GetMethod("OnFullscreen", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(d, null);
                 Check(state() == "False False", "Dock and pointer overlay survived the game leaving full screen");
@@ -139,6 +183,8 @@ namespace MacShell
         sealed class ScreenPlayer : SpotifyModule
         {
             public IslandSpot Last;
+            public bool InLibrary;
+            protected override bool Using { get { return InLibrary; } }
             internal override void ToggleLibrary() { Last = Stand(true); }
             public void Empty() { there = true; music = null; Fill(); }
         }
@@ -165,8 +211,26 @@ namespace MacShell
                 p.Y = 1080; Check(!Island.Under(top, p), "pointer left upper monitor");
                 p.Y = 2100; Check(Island.Under(bottom, p) && !Island.Under(top, p), "one pointer keeps both Docks open");
                 Press(first, "Медиатека Spotify"); Check(player.Last.Monitor == a, "cover on first monitor");
+                plates[0].Press();
                 // With no song the round play button opens the library, even without a mouse-down event.
                 Press(second, "Выбрать музыку"); Check(player.Last.Monitor == b, "play on second monitor opens the wrong library");
+                Check(Island.Recent(top) && !Island.Recent(bottom), "the press moved to a different monitor with the library");
+                var slot = typeof(DockModule).GetField("current", Hidden); var saved = slot.GetValue(null);
+                var timer = new DispatcherTimer();
+                try
+                {
+                    ((List<DockModule>)Get(top, "mirrors")).Add(bottom); Set(bottom, "owner", top); slot.SetValue(null, top);
+                    Set(bottom, "visible", true); Set(bottom, "callTimer", timer);
+                    var invoked = DockModule.Call(b, new IntPtr(-51)); plates[1].Press();
+                    Check(Get(top, "stay") == null && ((DockModule.Lingering)Get(bottom, "stay")).Started, "wrong Dock charged with the widget press");
+                    DockModule.WindowOpened(b); player.InLibrary = true; invoked.LeaveCalled();
+                    Check((bool)Get(bottom, "called") && timer.IsEnabled, "the Dock left during library focus retries");
+                    player.InLibrary = false; typeof(DockModule).GetMethod("Uncall", Fields).Invoke(bottom, null);
+                    Check(!(bool)Get(bottom, "called") && !timer.IsEnabled, "the last press kept the mirror after closing the library");
+                    DockModule.Call(b, new IntPtr(-51)); plates[1].Press();
+                    Check(DockModule.ReturnToGame() && !(bool)Get(bottom, "called"), "Win missed the lingering mirror");
+                }
+                finally { timer.Stop(); slot.SetValue(null, saved); }
                 Press(first, "Медиатека Spotify"); Check(player.Last.Monitor == a, "return to first monitor");
             }
             finally { islands.Remove(player); ((DockWorker)Get(player, "worker")).Stop(); }

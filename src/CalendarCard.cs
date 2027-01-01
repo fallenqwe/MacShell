@@ -27,7 +27,7 @@ namespace MacShell
             var d = new CalDetails { about = Cut(p.Text("DESCRIPTION")), place = Cut(p.Text("LOCATION")), url = Cut(p.Text("URL")), conference = Cut(p.Text("X-GOOGLE-CONFERENCE")), owner = owner, people = p.Lines.Where(l => l.Name == "ATTENDEE").Take(500).ToList() };
             return d.about == "" && d.place == "" && d.url == "" && d.conference == "" && d.people.Count == 0 ? null : d;
         }
-        static string Cut(string s) { return s == null ? "" : s.Length > Raw ? s.Substring(0, Raw) : s; }
+        static string Cut(string s) { return s == null ? "" : s.Length > Raw ? s.Substring(0, char.IsHighSurrogate(s[Raw - 1]) ? Raw - 1 : Raw) : s; }
         static string Unescape(string s) { return Regex.Replace(s, @"\\(.)", m => m.Groups[1].Value == "n" || m.Groups[1].Value == "N" ? "\n" : m.Groups[1].Value); }
 
         // Google writes descriptions as HTML when they have links or lists in them.
@@ -64,7 +64,7 @@ namespace MacShell
                 foreach (var l in people)
                 {
                     string kind = (l.Get("CUTYPE") ?? "").ToUpperInvariant(); if (kind == "RESOURCE" || kind == "ROOM") continue; string mail = Regex.Replace(l.Value.Trim(), @"\Amailto:", "", RegexOptions.IgnoreCase), name = (l.Get("CN") ?? "").Trim(), state = (l.Get("PARTSTAT") ?? "").ToUpperInvariant();
-                    if (name == "") name = mail; if (owner != null && string.Equals(mail, owner, StringComparison.OrdinalIgnoreCase)) name = "Вы"; if (name == "") continue; name = Regex.Replace(name, @"[\s\p{Cc}]+", " "); if (name.Length > 100) name = name.Substring(0, 100);
+                    if (name == "") name = mail; if (owner != null && string.Equals(mail, owner, StringComparison.OrdinalIgnoreCase)) name = "Вы"; if (name == "") continue; name = Regex.Replace(name, @"[\s\p{Cc}]+", " "); if (name.Length > 100) name = name.Substring(0, char.IsHighSurrogate(name[99]) ? 99 : 100);
                     guests.Add(new CalGuest { Name = name, Yes = state == "ACCEPTED", State = state == "ACCEPTED" ? "придёт" : state == "DECLINED" ? "не придёт" : state == "TENTATIVE" ? "может быть" : "нет ответа" });
                 }
                 return guests;
@@ -113,7 +113,7 @@ namespace MacShell
             var web = new MenuBarModule.FlatButton(g, new Thickness(0), 6) { Width = 26, Height = 22, ToolTip = "Открыть в Google Календаре" }; AutomationProperties.SetName(web, "Открыть в Google Календаре"); web.Click += delegate { google(); }; DockPanel.SetDock(web, Dock.Right); head.Children.Add(web);
             var arrow = MenuBarModule.Glyph("\uE76B", 9); arrow.Margin = new Thickness(0, 0, 6, 0); var to = MenuBarModule.Label("К списку", 12, FontWeights.Medium); var all = new MenuBarModule.FlatButton(new StackPanel { Orientation = Orientation.Horizontal, Children = { arrow, to } }, new Thickness(7, 0, 8, 0), 6) { Height = 22, HorizontalAlignment = HorizontalAlignment.Left }; AutomationProperties.SetName(all, "К списку событий"); all.Click += delegate { back(); }; head.Children.Add(all); p.Children.Add(head);
 
-            var title = Line(CalendarView.Title(e), 14, FontWeights.SemiBold, Theme.Text, 0); title.MaxHeight = 56; title.ClipToBounds = true; var when = Line(When(e, now.Date), 12.5, FontWeights.Normal, Theme.SubText, 2);
+            var title = Line(CalendarView.Title(e), 14, FontWeights.SemiBold, Theme.Text, 0); title.MaxHeight = 56; title.ClipToBounds = title.TipWhenTrimmed = true; var when = Line(When(e, now.Date), 12.5, FontWeights.Normal, Theme.SubText, 2);
             var bar = new Border { Width = 3, CornerRadius = new CornerRadius(1.5), Background = CalendarView.Colour(e.Calendar), Margin = new Thickness(0, 2, 9, 2) }; DockPanel.SetDock(bar, Dock.Left); p.Children.Add(new DockPanel { Margin = new Thickness(7, 0, 7, 0), Children = { bar, new StackPanel { Children = { title, when } } } });
             var join = Join(e);
             if (join != null)

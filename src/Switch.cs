@@ -158,7 +158,8 @@ namespace MacShell
                 if (n == null) { changed = true; continue; }
                 now.Remove(n); keep.Add(w); if (w.Title != n.Title) { w.Title = n.Title; changed = true; }
             }
-            if (now.Count > 0) { keep.AddRange(now); LoadIcons(now); changed = true; }
+            if (now.Count > 0) { keep.AddRange(now); changed = true; }
+            if (keep.Count != list.Count || now.Count > 0) LoadIcons(keep);
             if (!changed) return; list = keep; int i = list.IndexOf(choice); at = i >= 0 ? i : Math.Min(at, list.Count - 1);
             if (window != null && window.IsOpen) window.Open(monitor, list, at);
         }
@@ -183,18 +184,21 @@ namespace MacShell
 
         // ---------------------------------------------------------------- icons, in the background
         internal const double Big = 96;
+        int iconPx;
         static string KeyOf(AppWindow w) { return string.IsNullOrEmpty(w.Aumid) && string.IsNullOrEmpty(w.ExePath) ? "|" + w.Handle : w.Aumid + "|" + w.ExePath; }
         internal BitmapSource Icon(AppWindow w) { BitmapSource b; icons.TryGetValue(KeyOf(w), out b); return b; }
         void LoadIcons(List<AppWindow> l)
         {
             int px = (int)Math.Round(Big * MonitorInfo.All().Select(m => m.Scale).DefaultIfEmpty(1).Max());
+            if (iconPx != px) { iconPx = px; icons.Clear(); asked.Clear(); }
+            else DockIcons.Retain(icons, asked, l.Select(KeyOf));
             foreach (var w in l)
             {
                 string k = KeyOf(w); if (!asked.Add(k)) continue; if (worker == null) worker = new DockWorker(); var one = w; bool mac = macIcons;
                 worker.Post(delegate
                 {
                     BitmapSource b = null; try { var names = new List<string>(); if (!string.IsNullOrEmpty(one.Aumid)) names.Add("shell:AppsFolder\\" + one.Aumid); if (one.ExePath != null) names.Add(one.ExePath); b = DockIcons.App(names, one.Handle, px, px)[0]; } catch (Exception e) { Log.Error("switch icon", e); }
-                    ui.BeginInvoke(new Action(delegate { if (stopped || mac != macIcons) return; if (b == null) { asked.Remove(k); return; } icons[k] = b; if (open && window != null && window.IsOpen) Guard(window.Pictures); }));
+                    ui.BeginInvoke(new Action(delegate { if (stopped || mac != macIcons || px != iconPx || !DockIcons.Current(asked, k)) return; if (b == null) { asked.Remove(k); return; } icons[k] = b; if (open && window != null && window.IsOpen) Guard(window.Pictures); }));
                 });
             }
         }

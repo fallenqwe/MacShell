@@ -129,12 +129,18 @@ namespace MacShell
         string Emoji(string s)
         {
             bool any = false; foreach (char c in s) if (c > 0xA8 && (c < 0x400 || c >= 0x2000)) { any = true; break; } if (!any) return s;
-            var b = new System.Text.StringBuilder(s.Length);
+            var b = new System.Text.StringBuilder(s.Length); bool? joined = null;
             for (int i = 0; i < s.Length;)
             {
                 int n = ChatLabel.EmojiLength(s, i);
                 if (n > 0 && (emoji == null || emoji.Count < 0x400)) { string e = s.Substring(i, n); var p = EmojiInk.Get(e); if (p != null || n > 2 || (n == 2 && e[1] != 0xFE0F)) { if (emoji == null) emoji = new List<Face>(); b.Append((char)(0xDC00 + emoji.Count)); emoji.Add(new Face { Text = e, Picture = p }); i += n; continue; } }
-                n = Math.Max(n, char.IsSurrogatePair(s, i) ? 2 : 1); string part = s.Substring(i, n); i += n; b.Append(part.Length == 1 && (part[0] == 0x200D || part[0] == 0xFE0E || part[0] == 0xFE0F) && !s.Any(c => c >= 0x590 && c < 0x1100) ? "" : part.Length == 2 && !char.IsSurrogate(part[0]) && part[1] == 0xFE0F ? part.Substring(0, 1) : part);
+                n = Math.Max(n, char.IsSurrogatePair(s, i) ? 2 : 1);
+                if (n == 1 && (s[i] == 0x200D || s[i] == 0xFE0E || s[i] == 0xFE0F))
+                {
+                    if (!joined.HasValue) joined = s.Any(c => c >= 0x590 && c < 0x1100);
+                    if (!joined.Value) { i++; continue; }
+                }
+                b.Append(s, i, n == 2 && !char.IsSurrogate(s[i]) && s[i + 1] == 0xFE0F ? 1 : n); i += n;
             }
             return b.ToString();
         }
@@ -189,7 +195,7 @@ namespace MacShell
         // room and align: for several lines side by side in a wider box. px: device pixels per unit, the base line stands on a whole one.
         public void Draw(DrawingContext dc, Point p, Brush other = null, double room = 0, TextAlignment align = TextAlignment.Left, double px = 1, bool directGlyphs = false)
         {
-            if (plain != null) { plain.SetForegroundBrush(other ?? brush ?? Brushes.White); if (room > 0) p.X += Math.Max(0, room - plain.Width) * (align == TextAlignment.Center ? 0.5 : align == TextAlignment.Right ? 1 : 0); dc.DrawText(plain, p); return; }
+            if (plain != null) { if (plain.PixelsPerDip != px) plain.PixelsPerDip = px; plain.SetForegroundBrush(other ?? brush ?? Brushes.White); if (room > 0) p.X += Math.Max(0, room - plain.Width) * (align == TextAlignment.Center ? 0.5 : align == TextAlignment.Right ? 1 : 0); dc.DrawText(plain, p); return; }
             double y = p.Y + rise;
             foreach (var r in rows)
             {
@@ -199,7 +205,7 @@ namespace MacShell
                     if (t.Emoji.Picture == null)
                     {
                         double most = EmojiSide * size; var k = t.Emoji.Ink; if (k == null) t.Emoji.Ink = k = new FormattedText(t.Emoji.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(EmojiInk.Font, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), size, Brushes.White, 1);
-                        k.SetForegroundBrush(other ?? brush ?? Brushes.White); dc.DrawText(k, new Point(x + t.X + (most - k.Width) / 2, y - k.Baseline)); continue;
+                        if (k.PixelsPerDip != px) k.PixelsPerDip = px; k.SetForegroundBrush(other ?? brush ?? Brushes.White); dc.DrawText(k, new Point(x + t.X + (most - k.Width) / 2, y - k.Baseline)); continue;
                     }
                     // Around the middle of a capital letter. The picture is made larger than it is shown.
                     double side = EmojiSide * size, top = Math.Round((y - 0.36 * size - side / 2) * px) / px; var g = new DrawingGroup(); RenderOptions.SetBitmapScalingMode(g, BitmapScalingMode.HighQuality);

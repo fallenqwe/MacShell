@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Web.Script.Serialization;
 using System.Threading;
@@ -22,6 +23,40 @@ namespace MacShell
         static Dictionary<string, object> User(string json)
         {
             return (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(json);
+        }
+        static void ChatWidgetOptions()
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(Log.Dir, "consent-" + Guid.NewGuid().ToString("N"))).FullName;
+            try
+            {
+                string path = Path.Combine(dir, "fixture.dat"); var old = new byte[] { 1, 2, 3 }; var next = new byte[] { 4, 5 };
+                DiscordLink.SaveConsent(path, old);
+                using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    try { DiscordLink.SaveConsent(path, next); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                Check(File.ReadAllBytes(path).SequenceEqual(old) && Directory.GetFiles(dir).Length == 1, "failed replacement lost the old consent");
+                DiscordLink.SaveConsent(path, next);
+                Check(File.ReadAllBytes(path).SequenceEqual(next), "consent did not refresh");
+            }
+            finally { Directory.Delete(dir, true); }
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(10) };
+            try
+            {
+                TelegramWindow.Idle(timer, false, true, true); Check(!timer.IsEnabled, "signed-in notifications should stay live");
+                TelegramWindow.Idle(timer, false, true, false); Check(timer.IsEnabled, "a hidden signed-out page would stay forever");
+                TelegramWindow.Idle(timer, true, false, false); Check(!timer.IsEnabled, "visible chats are not idle");
+                TelegramWindow.Idle(timer, false, false, true); Check(timer.IsEnabled, "hidden chats without notifications were retained");
+            }
+            finally { timer.Stop(); }
+            var icon = Features.Config.DiscordIcon;
+            try
+            {
+                Features.Config.DiscordIcon = true;
+                var chat = new DiscordModule();
+                Set(chat, "now", new DiscordState { Stage = DiscordStage.Ready, InChannel = true, Channel = "Voice", Guild = "Blue Bay", GuildId = "12" });
+                var tile = Tile(chat, false, true); Layout(tile, 400, 90);
+                Check(Children<ChatLabel>(tile).Any(t => t.Text == "BB"), "full widget lacks server initials");
+            }
+            finally { Features.Config.DiscordIcon = icon; }
         }
         static void ChatModels()
         {

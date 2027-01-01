@@ -224,6 +224,7 @@ namespace MacShell
             File.WriteAllText(Path.Combine(local, "setup.exe"), "");
             Directory.CreateDirectory(Path.Combine(local, "Support"));
             var cat = new ShelfCatalog(() => false);
+            cat.Observe(local); // A previous source already watches just this directory.
             var games = new GameLibrary(cat); games.Standalone(local);
             Check(cat.Items.Count == 1 && cat.Items[0].Target == exe, "folder name alone admitted ordinary software");
             games.Manual(exe);
@@ -260,6 +261,21 @@ namespace MacShell
             prefs = ShelfPrefs.Load(path);
             Check(prefs.Order == 2 && prefs.Get(id).Star && prefs.Get(id).Genre == "Стратегия" &&
                 prefs.Folders.Single() == local && prefs.Games.Single() == exe, "persist local choices");
+            File.Copy(path, path + ".bak");
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                Check(ShelfPrefs.Load(path) == null, "a locked collection was replaced by stale choices");
+            long oversized = Encoding.UTF8.GetMaxByteCount(new JavaScriptSerializer().MaxJsonLength) + 1L;
+            using (var f = File.Create(path)) f.SetLength(oversized);
+            Check(ShelfPrefs.Load(path)?.Order == 2, "an oversized collection blocked the backup");
+            using (File.Open(path + ".bak", FileMode.Open, FileAccess.Read, FileShare.None))
+                Check(ShelfPrefs.Load(path) == null, "a locked backup was discarded");
+            File.WriteAllText(path, "{"); var restored = ShelfPrefs.Load(path); restored.Order = 1; restored.Write(path, restored.Serialize());
+            Check(ShelfPrefs.Load(path).Order == 1 && ShelfPrefs.Load(path + ".bak").Order == 2, "repair discarded the last readable collection");
+            File.WriteAllText(path, "{"); File.WriteAllText(path + ".bak", "[");
+            Check(ShelfPrefs.Load(path) != null && File.ReadAllText(path + ".bad") == "{" && File.ReadAllText(path + ".bak.bad") == "[", "two damaged collections block the library for good, or are lost");
+            var large = new ShelfPrefs(); large.Change(id).Title = new string('Ж', 1 << 20);
+            File.WriteAllText(path, large.Serialize());
+            Check(ShelfPrefs.Load(path).Get(id).Title == large.Get(id).Title, "UTF-8 size rejected a valid saved collection");
             Check(prefs.Select(cat.Items, "остров страт", false).Count == 1, "search title + genre");
             prefs.Change(id).Hidden = true;
             Check(prefs.Select(cat.Items, "", false).Count == 0 && prefs.Select(cat.Items, "", true).Count == 1, "hide without deleting");
@@ -331,6 +347,9 @@ namespace MacShell
             Check(seen(null) == "1,2,3,4" && seen("33") == "1,2,3,4", "all wallpapers without a filter, or if the chosen account is gone");
             Check(seen("11") == "1,3,4" && seen("22") == "2,3", "wallpapers of one Steam account: " + seen("11") + " / " + seen("22"));
             Check(both.Accounts.Count == 2 && both.Accounts[0].Value == "Аккаунт 11" && both.Accounts[1].Value == "Second", "account names, the current one first");
+            File.WriteAllText(Path.Combine(shared, "workshop", "appworkshop_431960.acf"), "\"WorkshopItemDetails\"\n{\n" + entry(ids[2], "22") + "}\n");
+            string owners = SteamFiles.Owners(shared, shared, "431960")[ids[2]];
+            Check(owners.Contains(" 11 ") && owners.Contains(" 22 "), "a subscriber with no exclusive wallpaper was lost");
             both.People("22", x => x); both.Items.RemoveAll(x => x.Title != "1000002"); both.People("22", x => x);
             Check(both.Accounts.Count == 0, "no filter for a single account");
             Check(new JavaScriptSerializer().Deserialize<ShelfPrefs>(new ShelfPrefs { Account = "22" }.Serialize()).Account == "22", "the choice is kept");

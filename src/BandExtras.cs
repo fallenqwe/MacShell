@@ -70,7 +70,16 @@ namespace MacShell
         public static BitmapSource MarkOf(IntPtr h) { lock (all) { BitmapSource b; return marks.TryGetValue(h, out b) ? b : null; } }
         // The list is replaced and never changed, so it can be compared.
         public static List<BandButton> ButtonsOf(IntPtr h) { lock (all) { List<BandButton> b; return bars.TryGetValue(h, out b) ? b : null; } }
-        static void Tidy() { foreach (var h in marks.Keys.Concat(bars.Keys).Concat(lists.Keys).Distinct().Where(k => !Native.IsWindow(k)).ToList()) { marks.Remove(h); bars.Remove(h); lists.Remove(h); counts.Remove(h); heard.Remove(h); grey.Remove(h); silent.Remove(h); } }
+        // Run with the tray's sweep. After an overlay is cleared only its history may remain.
+        internal static void Tidy()
+        {
+            lock (all)
+            {
+                if (all.Count + marks.Count + bars.Count + lists.Count + counts.Count + heard.Count + grey.Count + silent.Count == 0) return;
+                foreach (var h in all.Keys.Concat(marks.Keys).Concat(bars.Keys).Concat(lists.Keys).Concat(counts.Keys).Concat(heard).Concat(grey).Concat(silent).Distinct().Where(k => !Native.IsWindow(k)).ToList())
+                { all.Remove(h); marks.Remove(h); bars.Remove(h); lists.Remove(h); counts.Remove(h); heard.Remove(h); grey.Remove(h); silent.Remove(h); }
+            }
+        }
 
         // From the thread of the tray.
         public static void TakeExtra(uint m, IntPtr window, IntPtr l, Dispatcher ui)
@@ -79,7 +88,7 @@ namespace MacShell
             {
                 BitmapSource b = null; if (l != IntPtr.Zero) try { b = Picture(l); } finally { DestroyIcon(l); } // the copy was made for us
                 bool pale = b != null && Grey(b);
-                lock (all) { if (marks.Count + bars.Count > 60) Tidy(); if (pale) { grey.Add(window); silent.Add(window); } else grey.Remove(window); if (b == null) { counts.Remove(window); if (!marks.Remove(window)) return; } else marks[window] = b; }
+                lock (all) { if (pale) { grey.Add(window); silent.Add(window); } else grey.Remove(window); if (b == null) { counts.Remove(window); if (!marks.Remove(window)) return; } else marks[window] = b; }
                 Tell(ui); return;
             }
             if (m == OverlayText) // always right after the picture, nothing if there are no words; from 16, up to a zero
@@ -90,7 +99,7 @@ namespace MacShell
             if (l == IntPtr.Zero) return; var d = Shared(l); if (d == null || m == Tip) return;
             if (m == Images) { var p = Strip(d); if (p != null) lock (all) lists[window] = p; return; }
             List<BandButton> old; List<BitmapSource> images; lock (all) { bars.TryGetValue(window, out old); lists.TryGetValue(window, out images); } if (m == Add && old != null) return; // they are added once, as in Windows
-            var now = Merge(old, d, images); if (now == null) return; lock (all) { if (marks.Count + bars.Count > 60) Tidy(); bars[window] = now; } Tell(ui);
+            var now = Merge(old, d, images); if (now == null) return; lock (all) bars[window] = now; Tell(ui);
         }
         static void Tell(Dispatcher ui)
         {

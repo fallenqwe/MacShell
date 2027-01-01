@@ -46,6 +46,7 @@ namespace MacShell
                 scrolling.IsRunning || bar.IsMouseCaptureWithin) return;
             if (shown == AppIndex.All)
             {
+                if (!preview && ((visibleWith ^ With) & 1) != 0) Used();
                 if (!preview && ((visibleWith ^ With) & 2) != 0) Files();
                 Old = false;
                 if (visiblePins != StartPins.List || visibleUsed != usedList || visibleFiles != fileList || visibleNew != StartNew.Count || visibleWith != With) RefreshGrid(true);
@@ -128,7 +129,7 @@ namespace MacShell
                 ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate
                 {
                     if (disposed || scheduled != snapshot) return;
-                    scheduled = null; if (shown != snapshot || (usedList != null && usedList.SequenceEqual(recent))) return;
+                    scheduled = null; if (!WithUsed || shown != snapshot || (usedList != null && usedList.SequenceEqual(recent))) return;
                     usedList = recent; Old = true;
                 }));
             });

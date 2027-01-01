@@ -23,8 +23,14 @@ namespace MacShell
         public void Start(Dispatcher d)
         {
             if (ui != null) return; ui = d; seq++;
-            try { key = Registry.CurrentUser.OpenSubKey(Path_); if (key == null) { Log.Write(kind + ": Windows does not say who uses it"); return; } signal = new AutoResetEvent(false); wait = ThreadPool.RegisterWaitForSingleObject(signal, delegate { var u = ui; if (u != null) u.BeginInvoke(new Action(Look)); }, null, -1, false); Look(); }
-            catch (Exception e) { Log.Error("microphone use", e); }
+            try
+            {
+                key = Registry.CurrentUser.OpenSubKey(Path_); if (key == null) { Log.Write(kind + ": Windows does not say who uses it"); return; }
+                var mine = signal = new AutoResetEvent(false);
+                wait = ThreadPool.RegisterWaitForSingleObject(mine, delegate { d.BeginInvoke(new Action(delegate { if (mine == signal) Look(); })); }, null, -1, false);
+                Look();
+            }
+            catch (Exception e) { Stop(); Log.Error("microphone use", e); }
         }
         public void Stop()
         {

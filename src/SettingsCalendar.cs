@@ -1,6 +1,5 @@
 // The part of the settings window for Google Calendar. The address is typed into a field that shows dots, and is stored encrypted.
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
@@ -31,7 +30,7 @@ namespace MacShell
                 foreach (var link in links)
                 {
                     var l = link; var row = new DockPanel { Margin = new Thickness(0, 9, 0, 0) }; string name = l.Name.Length > 0 ? l.Name : "Календарь";
-                    var off = Flat(Label("Убрать", 12, Theme.Text), Push, new Thickness(10, 3, 10, 3), 5, "Убрать календарь " + name, delegate { if (busy) return; Store(CalendarLinks.Load().Where(x => x.Url != l.Url).ToList(), ref said, ref bad); if (!bad) said = "Календарь убран."; paint(); }); DockPanel.SetDock(off, Dock.Right); row.Children.Add(off);
+                    var off = Flat(Label("Убрать", 12, Theme.Text), Push, new Thickness(10, 3, 10, 3), 5, "Убрать календарь " + name, delegate { if (busy) return; Store(l, true, ref said, ref bad); if (!bad) said = "Календарь убран."; paint(); }); DockPanel.SetDock(off, Dock.Right); row.Children.Add(off);
                     var dot = new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(4.5), Background = CalendarView.Colour(links.IndexOf(l)), Margin = new Thickness(0, 1, 9, 0), VerticalAlignment = VerticalAlignment.Center }; row.Children.Add(dot);
                     var t = Label(name, 13, Theme.Text); t.TextWrapping = TextWrapping.NoWrap; t.TextTrimming = TextTrimming.CharacterEllipsis; t.TipWhenTrimmed = true; t.Margin = new Thickness(0, 0, 12, 0); row.Children.Add(t); p.Children.Add(row);
                 }
@@ -49,7 +48,7 @@ namespace MacShell
                             busy = true; note.Text = "Проверяю…"; note.Foreground = Theme.SubText; box.IsEnabled = false;
                             try
                             {
-                                var c = await System.Threading.Tasks.Task.Run(() => CalendarLinks.Get(url)); var now = CalendarLinks.Load(); now.Add(new CalendarLink { Url = url, Name = c.Name }); Store(now, ref said, ref bad); if (!bad) said = "Подключено.";
+                                var c = await System.Threading.Tasks.Task.Run(() => CalendarLinks.Get(url)); Store(new CalendarLink { Url = url, Name = c.Name }, false, ref said, ref bad); if (!bad) said = "Подключено.";
                             }
                             catch (CalendarException e) { said = e.Message; }
                             catch (Exception e) { Log.Write("calendar: " + e.GetType().Name); said = "Не удалось прочитать календарь."; }
@@ -73,9 +72,9 @@ namespace MacShell
             };
             paint(); return host;
         }
-        void Store(List<CalendarLink> l, ref string said, ref bool bad)
+        void Store(CalendarLink link, bool remove, ref string said, ref bool bad)
         {
-            try { CalendarLinks.Save(l); bad = false; signal(); } catch (Exception e) { Log.Write("calendar: not saved: " + e.GetType().Name); bad = true; said = "Не получилось сохранить."; }
+            try { CalendarLinks.Edit(link, remove); bad = false; signal(); } catch (Exception e) { Log.Write("calendar: not saved: " + e.GetType().Name); bad = true; said = "Не получилось сохранить."; }
         }
     }
 }

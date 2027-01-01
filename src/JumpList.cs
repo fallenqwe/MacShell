@@ -44,8 +44,9 @@ namespace MacShell
             byte[] c = Bytes(Path.Combine(dir, "CustomDestinations", hash + ".customDestinations-ms")); if (c != null) try { any = Categories(c, own, ref tasks, ref recent); } catch (Exception e) { Log.Write("jump list, own: " + e.GetType().Name); }
             var pinned = new JumpGroup { Title = "Закреплённые" }; var last = new JumpGroup { Title = "Недавние" };
             byte[] a = Bytes(Path.Combine(dir, "AutomaticDestinations", hash + ".automaticDestinations-ms"));
-            if (a != null) try { foreach (var f in Files(a)) { var g = f.Value ? pinned : last; if (g.Entries.Count < (f.Value ? Pinned : Recents) && There(f.Key)) g.Entries.Add(new JumpEntry { Text = Name(f.Key), File = f.Key }); } } catch (Exception e) { Log.Write("jump list, files: " + e.GetType().Name); }
-            var all = new List<JumpGroup> { pinned }; if (tracks && (!any || recent)) all.Add(last); // a program with a list of its own says whether it wants the recent files too
+            bool showRecent = tracks && (!any || recent); // a program with a list of its own says whether it wants the recent files too
+            if (a != null) try { foreach (var f in Files(a)) { if (!f.Value && !showRecent) break; var g = f.Value ? pinned : last; if (g.Entries.Count < (f.Value ? Pinned : Recents) && There(f.Key)) g.Entries.Add(new JumpEntry { Text = Name(f.Key), File = f.Key }); } } catch (Exception e) { Log.Write("jump list, files: " + e.GetType().Name); }
+            var all = new List<JumpGroup> { pinned }; if (showRecent) all.Add(last);
             all.AddRange(own); if (tasks != null) all.Add(tasks); return all.Where(g => g.Entries.Count > 0).ToList();
         }
         static string Name(string path) { string n = Path.GetFileName(path.TrimEnd('\\')); return n.Length > 0 ? n : path; }
@@ -149,7 +150,7 @@ namespace MacShell
         // What a shortcut file starts, and the ID of its program. Nothing is looked for on the disk or in the network.
         internal static JumpEntry Shortcut(string file, out string program)
         {
-            program = null; var b = File.ReadAllBytes(file); IStream s = SHCreateMemStream(b, b.Length); if (s == null) return null; object o = null;
+            program = null; var b = Bytes(file); if (b == null) return null; IStream s = SHCreateMemStream(b, b.Length); if (s == null) return null; object o = null;
             try
             {
                 o = Activator.CreateInstance(Type.GetTypeFromCLSID(Link)); ((IPersistStream)o).Load(s); var l = (IShellLink)o; program = Word((IPropertyStore)o, new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5);

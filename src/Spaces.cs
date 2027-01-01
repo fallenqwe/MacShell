@@ -18,7 +18,11 @@ namespace MacShell
     static class Spaces
     {
         const string Key = @"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
-        static DockWorker worker; static Manager manager; static Views views; static IVirtualDesktopManager open; static volatile bool ready;
+        static volatile DockWorker worker; static volatile bool ready;
+        // A slow Explorer call may outlive Stop. Its STA must never use or clear the next worker's objects.
+        [ThreadStatic] static Manager manager;
+        [ThreadStatic] static Views views;
+        [ThreadStatic] static IVirtualDesktopManager open;
         internal static Func<List<AppWindow>> Source = () => Shell.Windows(true); // tests show only their own windows
         public static bool Ready { get { return ready; } }          // windows can be moved, and any desktop can be closed
 
@@ -45,13 +49,21 @@ namespace MacShell
         }
 
         // ---------------------------------------------------------------- Explorer, on a thread of its own: it can be slow or gone
-        static void Post(Action a) { if (worker == null) worker = new DockWorker(); worker.Post(a); }
+        static void Post(Action a, Action done = null)
+        {
+            var ui = Dispatcher.CurrentDispatcher; var w = worker ?? (worker = new DockWorker());
+            w.Post(delegate
+            {
+                if (w != worker) return; a(); bool connected = manager != null;
+                ui.BeginInvoke(new Action(delegate { if (w != worker) return; ready = connected; if (done != null) done(); }));
+            });
+        }
         public static void Warm() { Post(delegate { Connect(); }); }
-        public static void Stop() { var w = worker; worker = null; if (w != null) { w.Post(Forget); w.Stop(); } }
-        static void Forget() { ready = false; manager = null; views = null; open = null; }
+        public static void Stop() { var w = worker; worker = null; ready = false; if (w != null) { w.Post(Forget); w.Stop(); } }
+        static void Forget() { manager = null; views = null; open = null; }
         static bool Connect()
         {
-            if (ready) return true; Forget();
+            if (manager != null) return true; Forget();
             try
             {
                 open = (IVirtualDesktopManager)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("AA509086-5CA9-4C25-8F95-589D3C07B48A")));
@@ -60,22 +72,20 @@ namespace MacShell
                 i = typeof(Views).GUID; if (shell.QueryService(ref i, ref i, out o) != 0) { Told("no views"); return false; } views = (Views)o;
                 Guid now; var ids = Ids(out now); var said = All().Select(d => d.GetId()).ToList();
                 if (ids.Count == 0 ? said.Count != 1 : !ids.SequenceEqual(said) || manager.GetCurrentDesktop().GetId() != now) { Told("the interface does not match the registry"); return false; }
-                return ready = true;
+                return true;
             }
             catch (Exception e) { Told(e.GetType().Name); return false; }
         }
-        static bool told; static void Told(string s) { if (!told) Log.Write("desktops: " + s); told = true; manager = null; }
+        static bool told; static void Told(string s) { if (!told) Log.Write("desktops: " + s); told = true; Forget(); }
         static List<Desk> All() { var a = manager.GetDesktops(); Guid g = typeof(Desk).GUID; return Enumerable.Range(0, a.GetCount()).Select(n => (Desk)a.GetAt(n, ref g)).ToList(); }
         // done runs on the calling thread: whether it worked. After a restart of Explorer the old objects are dead, so it is tried twice.
         static void Ask(string what, Action a, Action<bool> done)
         {
-            var ui = Dispatcher.CurrentDispatcher;
+            bool ok = false;
             Post(delegate
             {
-                bool ok = false;
-                for (int i = 0; i < 2 && !ok; i++) { if (!Connect()) break; try { a(); ok = true; } catch (Exception e) { Log.Error("desktops, " + what, e); if (!Dead(e.HResult) && !(e is InvalidCastException)) break; ready = false; } } // a refusal is an answer: the connection is good
-                ui.BeginInvoke(new Action(delegate { done(ok); }));
-            });
+                for (int i = 0; i < 2 && !ok; i++) { if (!Connect()) break; try { a(); ok = true; } catch (Exception e) { Log.Error("desktops, " + what, e); if (!Dead(e.HResult) && !(e is InvalidCastException)) break; Forget(); } } // a refusal is an answer: the connection is good
+            }, () => done(ok));
         }
         // Explorer has gone: RPC server unavailable, call failed, object disconnected, server died.
         static bool Dead(int hr) { uint u = unchecked((uint)hr); return u == 0x800706BA || u == 0x800706BE || u == 0x80010108 || u == 0x80010007 || u == 0x80010012 || u == 0x800401FD; }
@@ -97,10 +107,9 @@ namespace MacShell
         // All windows of all desktops, topmost first, and the desktop of each.
         public static void Gather(Action<List<KeyValuePair<AppWindow, Guid>>> done)
         {
-            var ui = Dispatcher.CurrentDispatcher;
+            var l = new List<KeyValuePair<AppWindow, Guid>>();
             Post(delegate
             {
-                var l = new List<KeyValuePair<AppWindow, Guid>>();
                 for (int i = 0; i < 2; i++) try
                 {
                     l.Clear();
@@ -115,8 +124,7 @@ namespace MacShell
                     break;
                 }
                 catch (Exception e) { Log.Error("desktops", e); open = null; }
-                ui.BeginInvoke(new Action(delegate { done(l); }));
-            });
+            }, () => done(l));
         }
         // Without the interface: the key combinations of Windows.
         const byte Win = 0x5B, Ctrl = 0x11;

@@ -173,7 +173,7 @@ namespace MacShell
             for (int n = 0; n < apps.Count; n++)
             {
                 var i = apps[n]; var from = source.apps[n];
-                dirty |= i.Count != from.Count || i.Attention != from.Attention;
+                dirty |= i.Count != from.Count || i.Attention != from.Attention || WindowsChanged(i.Wins, from.Wins, i == hovered || i == walk || i == dropOn);
                 i.Pin = from.Pin; i.Name = from.Name; i.Key = from.Key;
                 i.Aumid = from.Aumid; i.Exe = from.Exe; i.Args = from.Args; i.Icon = from.Icon;
                 i.Wins = from.Wins; i.Count = from.Count; i.Attention = from.Attention; i.Of = from.Of; i.All = from.All; i.Tip = from.Tip;
@@ -191,19 +191,14 @@ namespace MacShell
             foreach (var d in root.mirrors) if (d != this) d.CopyItems(this, true);
         }
 
-        public static void Leave_()
-        {
-            var root = current;
-            if (root == null || root.stopped) return;
-            root.LeaveCalled();
-            foreach (var d in root.mirrors) d.LeaveCalled();
-        }
-
-        void LeaveCalled()
+        internal void LeaveCalled(bool giveBack = false)
         {
             if (stopped || !called) return;
+            if (giveBack && stay != null) { EndCall(); return; }
             POINT p; Native.GetCursorPos(out p);
             calledFrom = Near(p); calledAt = Environment.TickCount;
+            // Launchpad may have waited for release through the entire first volume drag.
+            stay?.LeaveLaunchpad(calledAt);
             callTimer.Start(); Uncall();
         }
     }

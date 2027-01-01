@@ -74,11 +74,12 @@ namespace MacShell
         {
             public CalEvent Event; public DateTime AtUtc;
             public DateTime At { get { return ICal.Wall(AtUtc); } }
-            public string Key { get { return Event.Id + "|" + Event.StartUtc.Ticks + "|" + AtUtc.Ticks; } }
+            string key;
+            public string Key { get { return key ?? (key = Event.Id + "|" + Event.StartUtc.Ticks + "|" + AtUtc.Ticks); } }
             public string Token { get { using (var hash = SHA256.Create()) return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(Key))); } }
         }
         const int Stay = 30000, Cards = 3; // longer than a message: it may be about something in ten minutes
-        List<One> plan = new List<One>(); readonly List<One> waiting = new List<One>(); readonly HashSet<string> done = new HashSet<string>();
+        List<One> plan = new List<One>(); readonly List<One> waiting = new List<One>(); readonly Dictionary<string, DateTime> done = new Dictionary<string, DateTime>();
         readonly Dictionary<BannerWindow, string> cards = new Dictionary<BannerWindow, string>(); readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
         DateTime last, startup; bool first = true, asking, disposed;
         // The first line is the original UTC checkpoint. Only hashes of reminders still awaiting delivery follow it.
@@ -111,10 +112,13 @@ namespace MacShell
             foreach (var e in events) if (e.AlarmsUtc.Count > 0) l.AddRange(e.AlarmsUtc.Distinct().Select(a => new One { Event = e, AtUtc = a })); else if (!e.AllDay) l.Add(new One { Event = e, AtUtc = e.StartUtc.AddMinutes(-minutes) });
             return l.OrderBy(o => o.AtUtc).ToList();
         }
-        static bool Late(One o, DateTime utc) { return o.Event.AllDay ? utc >= ICal.Utc(o.Event.End) : utc > (o.AtUtc > o.Event.StartUtc ? o.AtUtc.AddMinutes(10) : o.Event.StartUtc.AddMinutes(2)); }
+        static DateTime Deadline(One o) { return o.Event.AllDay ? ICal.Utc(o.Event.End) : o.AtUtc > o.Event.StartUtc ? o.AtUtc.AddMinutes(10) : o.Event.StartUtc.AddMinutes(2); }
+        static bool Late(One o, DateTime utc) { return o.Event.AllDay ? utc >= Deadline(o) : utc > Deadline(o); }
         public void Plan(List<CalEvent> events, DateTime now, bool complete = true)
         {
             minutes = Features.Config.CalendarRemind; plan = Times(events, minutes); var utc = ICal.Utc(now);
+            // A calendar can go offline and return. Remember a shown alarm until it can no longer fire.
+            foreach (var k in done.Where(p => p.Value < utc).Select(p => p.Key).ToList()) done.Remove(k);
             // An organiser can change a meeting link without moving the event. Keep queue order, replace its contents.
             if (waiting.Count > 0 || cards.Count > 0)
             {
@@ -131,7 +135,7 @@ namespace MacShell
             if (first) startup = last; // keep the original checkpoint until all calendars have answered
             var pending = new HashSet<string>(waiting.Select(o => o.Key));
             foreach (var o in plan.Where(x => x.AtUtc <= last && (x.AtUtc <= startup || x.Event.AllDay || x.Event.StartUtc > utc.AddHours(1))))
-                if (!pending.Contains(o.Key) && (resume.Count == 0 || !resume.Contains(o.Token))) done.Add(o.Key);
+                if (!Late(o, utc) && !pending.Contains(o.Key) && (resume.Count == 0 || !resume.Contains(o.Token))) done[o.Key] = Deadline(o);
             if (complete) startup = DateTime.MinValue;
             if (complete && resume.Count > 0) resume.IntersectWith(plan.Where(o => o.AtUtc <= last && !Late(o, utc)).Select(o => o.Token));
             first = false; Keep();
@@ -141,7 +145,7 @@ namespace MacShell
         internal List<One> Due(DateTime now)
         {
             var utc = ICal.Utc(now); var pending = new HashSet<string>(waiting.Select(o => o.Key));
-            var l = plan.Where(o => o.AtUtc <= utc && !Late(o, utc) && !done.Contains(o.Key) && pending.Add(o.Key)).ToList();
+            var l = plan.Where(o => o.AtUtc <= utc && !Late(o, utc) && !done.ContainsKey(o.Key) && pending.Add(o.Key)).ToList();
             if (resume.Count > 0) foreach (var o in l) resume.Remove(o.Token);
             last = utc; waiting.AddRange(l);
             if (waiting.RemoveAll(o => Late(o, utc)) > 0 || l.Count > 0) Keep();
@@ -171,8 +175,8 @@ namespace MacShell
         }
         internal void Shown(CalEvent e)
         {
-            foreach (var o in waiting.Where(o => o.Event.Id == e.Id && o.Event.StartUtc == e.StartUtc)) done.Add(o.Key);
-            waiting.RemoveAll(o => done.Contains(o.Key)); Keep();
+            foreach (var o in waiting.Where(o => o.Event.Id == e.Id && o.Event.StartUtc == e.StartUtc)) done[o.Key] = Deadline(o);
+            waiting.RemoveAll(o => done.ContainsKey(o.Key)); Keep();
         }
         internal static string Say(CalEvent e, DateTime now)
         {

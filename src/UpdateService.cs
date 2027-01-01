@@ -17,6 +17,13 @@ namespace MacShell
         {
             return Checked > now.AddMinutes(5) || Checked <= now.AddDays(-1);
         }
+        internal TimeSpan Next(DateTime now)
+        {
+            var left = TimeSpan.FromDays(1) - (now - Checked);
+            if (left <= TimeSpan.Zero || left > TimeSpan.FromDays(1)) return TimeSpan.FromHours(2);
+            // Starting shortly before the check is due must not postpone it by two hours.
+            return left < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : left;
+        }
     }
 
     // The shell and Settings can check independently. A cross-process file lock
@@ -200,8 +207,7 @@ namespace MacShell
                             return entry;
                         }, cancel);
                         cancel.ThrowIfCancellationRequested();
-                        delay = status.Checked.AddDays(1) - DateTime.UtcNow;
-                        if (delay < TimeSpan.FromMinutes(5) || delay > TimeSpan.FromDays(1)) delay = TimeSpan.FromHours(2);
+                        delay = status.Next(DateTime.UtcNow);
                         if (status.Release == null || status.Failed || !prepared) continue;
                         if (quiet || NotesModule.IsOpen || BannerWindow.CardVisible || MonitorInfo.All().Any(Shell.IsFullscreen))
                         { delay = TimeSpan.FromMinutes(10); continue; }

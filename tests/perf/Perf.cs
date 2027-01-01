@@ -216,6 +216,9 @@ namespace MacShell
                     var t = new MacLine(s, Theme.Font, 13, FontWeights.Normal, Brushes.Black, 80, true);
                     using (var dc = v.RenderOpen()) t.Draw(dc, new Point(2, 3), px: dpi);
                     Check(t.Height > 0 && t.Width >= 0, "invalid text metrics");
+#if CURRENT
+                    if (s == "عربي") Check(((FormattedText)Get(t, "plain")).PixelsPerDip == dpi, "fallback text ignored the monitor DPI");
+#endif
                 }
                 using (var dc = v.RenderOpen()) line.Draw(dc, new Point(0, 0), Brushes.White, px: dpi);
             }
@@ -549,6 +552,14 @@ namespace MacShell
             File.WriteAllText(Path.Combine(Log.Dir, "state.txt"), "dock on\nbar on\n");
             new Config().Save();
 #if CURRENT
+            var onlyModes = new Config(); string old = onlyModes.Values; onlyModes.PlayerModes = true;
+            Check(old != onlyModes.Values, "changing only player buttons does not notify the islands");
+            string file = Path.Combine(Log.Dir, "settings.json");
+            var original = new Config { DockSize = 85 }; original.Save(); original.DockSize = 90; original.Save();
+            File.WriteAllText(file, "{"); var recovered = Config.Load(); Check(recovered.DockSize == 85, "settings backup not loaded");
+            recovered.DockSize = 95; recovered.Save(); Check(Config.Load().DockSize == 95, "recovered settings not saved");
+            File.WriteAllText(file, "{"); Check(Config.Load().DockSize == 85, "a damaged file replaced the good backup");
+            new Config().Save();
             File.WriteAllText(DevicePower.ListFile, DevicePower.Format(PowerSample()));
 #endif
             var win = new SettingsWindow(delegate { });

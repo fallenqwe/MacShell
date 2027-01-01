@@ -32,13 +32,16 @@ namespace MacShell
         {
             if (make == null)
             {
-                IntPtr lib = LoadLibraryEx("SettingsHandlers_Display.dll", IntPtr.Zero, 0x800), at = lib == IntPtr.Zero ? IntPtr.Zero : GetProcAddress(lib, "GetSetting"); // from System32 only
-                if (at == IntPtr.Zero) throw new EntryPointNotFoundException(); make = (Make)Marshal.GetDelegateForFunctionPointer(at, typeof(Make));
+                IntPtr lib = LoadLibraryEx("SettingsHandlers_Display.dll", IntPtr.Zero, 0x800); // from System32 only
+                if (lib == IntPtr.Zero) throw new EntryPointNotFoundException();
+                try { IntPtr at = GetProcAddress(lib, "GetSetting"); if (at == IntPtr.Zero) throw new EntryPointNotFoundException(); make = (Make)Marshal.GetDelegateForFunctionPointer(at, typeof(Make)); }
+                finally { if (make == null) FreeLibrary(lib); }
             }
             IntPtr p; Marshal.ThrowExceptionForHR(make(Id, out p, IntPtr.Zero)); if (p == IntPtr.Zero) throw new InvalidOperationException();
             try { return (IItem)Marshal.GetUniqueObjectForIUnknown(p); } finally { Marshal.Release(p); }
         }
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibraryEx(string name, IntPtr zero, uint flags);
+        [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr lib);
         [DllImport("kernel32.dll", CharSet = CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr lib, string name);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int Make([MarshalAs(UnmanagedType.HString)] string id, out IntPtr item, IntPtr zero);
 

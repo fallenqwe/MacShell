@@ -305,6 +305,16 @@ namespace MacShell
 
         // ---------------------------------------------------------------- the token
         static string FileName { get { return Path.Combine(Log.Dir, "discord.dat"); } }
+        internal static void SaveConsent(string path, byte[] encrypted)
+        {
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(temp, encrypted);
+                if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
         Token Load()
         {
             try
@@ -335,7 +345,7 @@ namespace MacShell
                     lock (session)
                     {
                         Check(); if (mine != generation || me != id) throw new EndOfStreamException();
-                        try { File.WriteAllBytes(FileName, ProtectedData.Protect(Encoding.UTF8.GetBytes(Json(new Dictionary<string, object> { { "access", t.Access }, { "refresh", t.Refresh }, { "id", t.Id }, { "until", t.Until.Ticks.ToString() } })), null, DataProtectionScope.CurrentUser)); } catch (Exception e) { Log.Write("discord: the consent was not saved: " + e.GetType().Name); } return t;
+                        try { SaveConsent(FileName, ProtectedData.Protect(Encoding.UTF8.GetBytes(Json(new Dictionary<string, object> { { "access", t.Access }, { "refresh", t.Refresh }, { "id", t.Id }, { "until", t.Until.Ticks.ToString() } })), null, DataProtectionScope.CurrentUser)); } catch (Exception e) { Log.Write("discord: the consent was not saved: " + e.GetType().Name); } return t;
                     }
                 }
             }

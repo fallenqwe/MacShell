@@ -50,6 +50,26 @@ namespace MacShell
             public override string SetRadio(bool wifi, bool on) { throw new Exception("Unexpected radio change"); }
             public override CcMusic Music(CcMusic old) { return new CcMusic { Title = "После дождя", Artist = "Вечерний город", CanShuffle = true, CanRepeat = true, CanPrevious = true, CanNext = true, CanPlay = true }; }
         }
+        static void CentreRefresh()
+        {
+            int fits = 0;
+            var c = new ControlCentre(new DemoSpeaker(false), new DemoSpeaker(true), 600, delegate { }, () => fits++, new DemoCentre());
+            try
+            {
+                var music = typeof(ControlCentre).GetMethod("ShowMusic", Fields);
+                music.Invoke(c, new object[] { null }); int before = fits;
+                music.Invoke(c, new object[] { null }); Check(fits == before, "idle player resized the panel");
+                typeof(ControlCentre).GetMethod("ShowRadios", Fields).Invoke(c, new object[] { new CcRadios { Bluetooth = true }, false });
+                before = fits; typeof(ControlCentre).GetMethod("ShowNet", Fields).Invoke(c, new object[] { new CcNet() });
+                Check(fits == before + 1, "network change redrew the radios");
+                // A detached button throws before a flyout gets a window. The panel has already subscribed.
+                int stopped = 0; var view = new Border { Tag = new Action(() => stopped++) };
+                try { new MenuBarModule.Flyout(new MonitorInfo(), view, new Border(), p => false, delegate { }); }
+                catch (InvalidOperationException) { }
+                Check(stopped == 1, "unopened flyout kept its panel alive");
+            }
+            finally { ((Action)c.View.Tag)(); }
+        }
         static void CentreChecks()
         {
             string original = Theme.Light ? "light" : "dark";

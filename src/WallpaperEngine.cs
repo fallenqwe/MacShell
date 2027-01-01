@@ -45,7 +45,10 @@ namespace MacShell
             if (local != null && local.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase) && !libraries.Contains(local.FullName, StringComparer.OrdinalIgnoreCase))
                 libraries.Add(local.FullName);
             foreach (var folder in libraries)
-                Projects(catalog, Path.Combine(folder, @"workshop\content\431960"), "Workshop", SteamFiles.Owners(steam, folder, "431960"));
+            {
+                var pool = Path.Combine(folder, @"workshop\content\431960");
+                if (ShelfFiles.Folder(pool)) Projects(catalog, pool, "Workshop", SteamFiles.Owners(steam, folder, "431960"));
+            }
             Projects(catalog, Path.Combine(root, @"projects\myprojects"), "Мои обои");
             Projects(catalog, Path.Combine(root, @"projects\defaultprojects"), "Встроенные");
             catalog.People(SteamFiles.Account(steam).ToString(), id => SteamFiles.Person(steam, id));

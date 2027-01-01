@@ -187,6 +187,17 @@ namespace MacShell
         struct Tile { public string Name, Note; public BitmapSource Icon; public bool New; }
         Tile[] tiles;
         string empty;
+        internal static List<AppEntry> Snapshot(List<AppEntry> items, int page, int per)
+        {
+            int first = page * per, count = Math.Min(per, items.Count - first);
+            var snapshot = new List<AppEntry>(count);
+            for (int j = first; j < first + count; ++j)
+            {
+                var app = items[j];
+                snapshot.Add(new AppEntry { Name = app.Name, Note = app.Note, Big = app.Big ?? app.Small, New = app.New });
+            }
+            return snapshot;
+        }
         public void Clear() { tiles = null; empty = null; }
         public void Capture(List<AppEntry> items, int page, int per, string note)
         {
@@ -275,25 +286,29 @@ namespace MacShell
         public PadStage(RECT r, Func<int, IntPtr, IntPtr, bool> message)
         {
             back = new MissionPlate("MacShellPadBase", r, 0x00200000); // no picture of its own: only the thumbnail is seen
-            front = new PadWindow(r, delegate (int msg, IntPtr w, IntPtr l)
+            try
             {
-                if (placing && msg == 0x2E0) return true; // WM_DPICHANGED: Use already laid out the destination monitor
-                // WM_WINDOWPOSCHANGING: getting the focus must not lift it over the Dock
-                if (msg == 0x46) { if (!placing) { int off = IntPtr.Size * 2 + 16; Marshal.WriteInt32(l, off, Marshal.ReadInt32(l, off) | (int)Native.SWP_NOZORDER); } return false; }
-                return message(msg, w, l);
-            });
-            foreach (var h in new[] { back.Handle, front.Handle })
-            {
-                int on = 1; Native.DwmSetWindowAttribute(h, 3, ref on, 4); Native.DwmSetWindowAttribute(h, 12, ref on, 4); Native.DwmSetWindowAttribute(h, 33, ref on, 4); // no transitions, not part of "peek at desktop", square
-                MissionNative.SetProp(h, "NonRudeHWND", new IntPtr(1)); // not a fullscreen program: Windows keeps its own panels as they are
+                front = new PadWindow(r, delegate (int msg, IntPtr w, IntPtr l)
+                {
+                    if (placing && msg == 0x2E0) return true; // WM_DPICHANGED: Use already laid out the destination monitor
+                    // WM_WINDOWPOSCHANGING: getting the focus must not lift it over the Dock
+                    if (msg == 0x46) { if (!placing) { int off = IntPtr.Size * 2 + 16; Marshal.WriteInt32(l, off, Marshal.ReadInt32(l, off) | (int)Native.SWP_NOZORDER); } return false; }
+                    return message(msg, w, l);
+                });
+                foreach (var h in new[] { back.Handle, front.Handle })
+                {
+                    int on = 1; Native.DwmSetWindowAttribute(h, 3, ref on, 4); Native.DwmSetWindowAttribute(h, 12, ref on, 4); Native.DwmSetWindowAttribute(h, 33, ref on, 4); // no transitions, not part of "peek at desktop", square
+                    MissionNative.SetProp(h, "NonRudeHWND", new IntPtr(1)); // not a fullscreen program: Windows keeps its own panels as they are
+                }
+                target = PadComp.Target(front.Handle); var c = PadComp.C;
+                root = c.CreateContainerVisual(); dim = c.CreateSpriteVisual(); body = c.CreateContainerVisual(); strip = c.CreateContainerVisual(); top = c.CreateContainerVisual();
+                search = c.CreateSpriteVisual(); caretBox = c.CreateSpriteVisual(); dots = c.CreateSpriteVisual(); sel = c.CreateSpriteVisual(); press = c.CreateSpriteVisual();
+                var caret = Theme.AccentText.Dark.Color;
+                dim.Brush = PadComp.Colour(255, 0, 0, 0); caretBox.Brush = PadComp.Colour(255, caret.R, caret.G, caret.B); sel.Brush = PadComp.Colour(72, 255, 255, 255);
+                foreach (var v in new[] { dim, body, top }) root.Children.InsertAtTop(v); body.Children.InsertAtTop(strip); foreach (var v in new[] { search, caretBox, dots }) top.Children.InsertAtTop(v);
+                sel.IsVisible = press.IsVisible = false; ((dynamic)target).Root = root;
             }
-            target = PadComp.Target(front.Handle); var c = PadComp.C;
-            root = c.CreateContainerVisual(); dim = c.CreateSpriteVisual(); body = c.CreateContainerVisual(); strip = c.CreateContainerVisual(); top = c.CreateContainerVisual();
-            search = c.CreateSpriteVisual(); caretBox = c.CreateSpriteVisual(); dots = c.CreateSpriteVisual(); sel = c.CreateSpriteVisual(); press = c.CreateSpriteVisual();
-            var caret = Theme.AccentText.Dark.Color;
-            dim.Brush = PadComp.Colour(255, 0, 0, 0); caretBox.Brush = PadComp.Colour(255, caret.R, caret.G, caret.B); sel.Brush = PadComp.Colour(72, 255, 255, 255);
-            foreach (var v in new[] { dim, body, top }) root.Children.InsertAtTop(v); body.Children.InsertAtTop(strip); foreach (var v in new[] { search, caretBox, dots }) top.Children.InsertAtTop(v);
-            sel.IsVisible = press.IsVisible = false; ((dynamic)target).Root = root;
+            catch { ReleaseTarget(); throw; }
         }
 
         // ---------------------------------------------------------------- content
@@ -458,13 +473,7 @@ namespace MacShell
             var layout = L;
             // AppIndex mutates Big on its own thread. Paint an immutable snapshot on a
             // separate STA. Only the UI thread touches the D3D device and compositor.
-            int first = i * layout.PerPage, count = Math.Min(layout.PerPage, items.Count - first);
-            var snapshot = new List<AppEntry>(count);
-            for (int j = first; j < first + count; ++j)
-            {
-                var app = items[j];
-                snapshot.Add(new AppEntry { Name = app.Name, Note = app.Note, Big = app.Big ?? app.Small });
-            }
+            var snapshot = PadContents.Snapshot(items, i, layout.PerPage);
             var ui = Dispatcher.CurrentDispatcher;
             if (painter == null) painter = new PadPainter(layout);
             var worker = painter; Warming = true;
@@ -670,7 +679,12 @@ namespace MacShell
             foreach (var s in new[] { searchPic, dotsPic, pressPic }) if (s != null) s.Dispose(); searchPic = dotsPic = pressPic = null;
             if (gpu != null) gpu.Rest(); L = null;
         }
-        public void Dispose() { Hide(); try { Cool(); ((dynamic)target).Root = null; ((IDisposable)target).Dispose(); } finally { front.DestroyHandle(); back.DestroyHandle(); } }
+        void ReleaseTarget()
+        {
+            try { if (target != null) ((IDisposable)target).Dispose(); }
+            finally { if (front != null) front.DestroyHandle(); back.DestroyHandle(); }
+        }
+        public void Dispose() { try { Hide(); Cool(); ((dynamic)target).Root = null; } finally { ReleaseTarget(); } }
     }
 
     // Non-activating compositor surface. The shared WPF window above it owns input.
@@ -731,14 +745,19 @@ namespace MacShell
             // BGRA support; no extra threads of the driver. The software device is the way out when the real one refuses.
             int level, hr = PadNative.D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20 | 8, IntPtr.Zero, 0, 7, out device, out level, out context);
             if (hr != 0) Marshal.ThrowExceptionForHR(PadNative.D3D11CreateDevice(IntPtr.Zero, 5, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out device, out level, out context));
-            map = Method<PadNative.Map>(context, 14); unmap = Method<PadNative.Unmap>(context, 15); copy = Method<PadNative.CopySubresourceRegion>(context, 46); create = Method<PadNative.CreateTexture2D>(device, 5); reason = Method<PadNative.GetDeviceRemovedReason>(device, 39);
-            Marshal.ThrowExceptionForHR(((PadNative.ICompositorInterop)(object)PadComp.C).CreateGraphicsDevice(device, out graphics));
+            try
+            {
+                map = Method<PadNative.Map>(context, 14); unmap = Method<PadNative.Unmap>(context, 15); copy = Method<PadNative.CopySubresourceRegion>(context, 46); create = Method<PadNative.CreateTexture2D>(device, 5); reason = Method<PadNative.GetDeviceRemovedReason>(device, 39);
+                Marshal.ThrowExceptionForHR(((PadNative.ICompositorInterop)(object)PadComp.C).CreateGraphicsDevice(device, out graphics));
+            }
+            catch { Marshal.Release(context); Marshal.Release(device); throw; }
         }
         static T Method<T>(IntPtr o, int n) { return Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(o), n * IntPtr.Size)); }
         public PadSurface Surface(int w, int h)
         {
             object s = ((dynamic)graphics).CreateDrawingSurface(new global::Windows.Foundation.Size(w, h), global::Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized, global::Windows.Graphics.DirectX.DirectXAlphaMode.Premultiplied);
-            return new PadSurface { W = w, H = h, Pic = s, Brush = PadComp.C.CreateSurfaceBrush((dynamic)s) };
+            try { return new PadSurface { W = w, H = h, Pic = s, Brush = PadComp.C.CreateSurfaceBrush((dynamic)s) }; }
+            catch { ((IDisposable)s).Dispose(); throw; }
         }
         internal static void Render(RenderTargetBitmap image, Action<DrawingContext> draw)
         {

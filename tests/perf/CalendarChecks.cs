@@ -50,16 +50,23 @@ namespace MacShell
             Same(at("DTSTART;VALUE=DATE:19880229\nRRULE:FREQ=YEARLY", 0, 365), "", "29 February, not this year"); Same(at("DTSTART;VALUE=DATE:19880229\nRRULE:FREQ=YEARLY", 730, 1095), "0229-0301", "29 February in 2028");
             Same(at("DTSTART;VALUE=DATE:19900512\nRRULE:FREQ=YEARLY", 0, 365), "0512-0513", "birthday"); Same(at("DTSTART;VALUE=DATE:20201126\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=4TH", 0, 365), "1126-1127", "fourth Thursday of November");
             Same(at("DTSTART;TZID=Europe/Warsaw:20160101T100000\nRRULE:FREQ=DAILY;INTERVAL=3", 0, 7), "0102T1000 0105T1000", "ten years of every third day"); Same(at("DTSTART:20260105T100000Z\nRRULE:FREQ=HOURLY", 0, 60), "0105T1100", "unknown rule: once");
+            Same(at("DTSTART;VALUE=DATE:20260105\nRRULE:FREQ=MONTHLY;BYDAY=1MO;BYMONTHDAY=5,12;COUNT=2", 0, 100), "0105-0106", "only the first Monday, not every Monday on the 5th or 12th");
+            Same(at("DTSTART;VALUE=DATE:20260105\nRRULE:FREQ=YEARLY;BYDAY=1MO;BYMONTHDAY=5;COUNT=2", 0, 365), "0105-0106", "first Monday of the year");
             // Exceptions
             string week = "UID:a\nDTSTART;TZID=Europe/Warsaw:20260105T100000\nDTEND;TZID=Europe/Warsaw:20260105T110000\nRRULE:FREQ=WEEKLY;COUNT=5\nEXDATE;TZID=Europe/Warsaw:20260112T100000";
             Same(Times(Feed(week, "UID:a\nDTSTART;TZID=Europe/Warsaw:20260120T150000\nRECURRENCE-ID:20260119T090000Z", "UID:a\nSTATUS:CANCELLED\nDTSTART;TZID=Europe/Warsaw:20260126T100000\nRECURRENCE-ID;TZID=Europe/Warsaw:20260126T100000", "UID:b\nDTSTART:20260119T090000Z"), y, y.AddDays(60)), "0105T1000 0119T1000 0120T1500 0202T1000", "deleted, moved and cancelled ones");
             Same(Times(Feed("UID:a\nDTSTART;VALUE=DATE:20260105\nRRULE:FREQ=DAILY;COUNT=4\nEXDATE;VALUE=DATE:20260106", "UID:a\nDTSTART;VALUE=DATE:20260110\nRECURRENCE-ID;VALUE=DATE:20260107"), y, y.AddDays(60)), "0105-0106 0108-0109 0110-0111", "exceptions of all-day events");
             Same(at("STATUS:CANCELLED\nDTSTART:20260105T100000Z", 0, 60), "", "cancelled"); Same(at("DTSTART:20260105T100000Z\nATTENDEE;PARTSTAT=DECLINED;CN=\"A; B: C\":mailto:Anna@example.com", 0, 60), "", "declined"); Same(at("DTSTART:20260105T100000Z\nATTENDEE;PARTSTAT=DECLINED:mailto:joanna@example.com", 0, 60), "0105T1100", "declined by somebody else");
             Same(at("DTSTART:20269905T100000Z", 0, 60) + at("DTSTART:20260105T100000Z\nRDATE:20260108T100000Z", 0, 60), "0105T1100 0108T1100", "damaged one, extra date");
+            Same(Times(Feed(week, "UID:a\nSTATUS:CANCELLED\nRECURRENCE-ID:20260119T090000Z"), y, y.AddDays(60)), "0105T1000 0126T1000 0202T1000", "cancelled without a new start");
             // Text
             var one = ICal.Parse(Feed("SUMMARY:Обед\\, потом\\nкофе\\; и\r\n  длинная строка\nLOCATION:Кафе \\\\ 2\nDTSTART:20260105T100000Z\nBEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:-P0DT0H30M0S\nEND:VALARM\nBEGIN:VALARM\nACTION:EMAIL\nTRIGGER:-P1D\nEND:VALARM")); var e1 = one.Between(y, y.AddDays(9)).Single();
             Same(one.Name + "|" + e1.Title + "|" + e1.Place, "Работа|Обед, потом кофе; и длинная строка|Кафе \\ 2", "text"); Same(string.Join(",", e1.Alarms.Select(a => a.ToString("MMdd'T'HHmm"))), "0105T1030", "own reminder");
             foreach (string wrong in new[] { "", "<html></html>", Feed("DTSTART:20260105T100000Z").Substring(0, 90) }) { bool thrown = false; try { ICal.Parse(wrong); } catch (FormatException) { thrown = true; } Check(thrown, "not a calendar"); }
+
+            // The same guest at many events is one line in memory
+            var guests = ICal.Parse(Feed("DTSTART:20260105T100000Z\nATTENDEE;CN=Анна:mailto:a@example.com", "DTSTART:20260106T100000Z\nATTENDEE;CN=Анна:mailto:a@example.com")).Between(y, y.AddDays(60)).Select(e => ((List<CalLine>)Get(e.Info, "people"))[0]).ToList();
+            Check(guests.Count == 2 && ReferenceEquals(guests[0], guests[1]) && guests[0].Get("CN") == "Анна", "guests are kept twice");
 
             // The address
             Check(CalendarLinks.Check(" " + Secret + "\n") == Secret && CalendarLinks.Check(Secret.Replace("https", "webcal")) == Secret, "address");
@@ -67,10 +74,23 @@ namespace MacShell
             string log = Path.Combine(Log.Dir, "macshell.log"); int before = File.Exists(log) ? File.ReadAllText(log).Length : 0; var source = CalendarLinks.Source;
             try
             {
-                CalendarLinks.Save(new List<CalendarLink> { new CalendarLink { Url = Secret, Name = "Мой\tкалендарь" } }); string raw = File.ReadAllText(CalendarLinks.FileName); var back = CalendarLinks.Load().Single();
+                var link = new CalendarLink { Url = Secret, Name = "Мой\tкалендарь" };
+                File.WriteAllText(CalendarLinks.FileName, "broken!");
+                using (File.Open(CalendarLinks.FileName, FileMode.Open, FileAccess.Read, FileShare.None)) { bool refused = false; try { CalendarLinks.Edit(link, false); } catch (IOException) { refused = true; } Check(refused, "an edit without the old addresses"); }
+                Check(File.ReadAllText(CalendarLinks.FileName) == "broken!", "an edit overwrote a busy file");
+                CalendarLinks.Edit(link, false); Check(CalendarLinks.Load().Count == 1 && File.ReadAllText(CalendarLinks.FileName + ".bad") == "broken!", "an unreadable file blocks the calendar for good"); File.Delete(CalendarLinks.FileName + ".bad");
+                var blob = Convert.FromBase64String(File.ReadAllText(CalendarLinks.FileName)); blob[blob.Length - 1] ^= 1;
+                File.WriteAllText(CalendarLinks.FileName, Convert.ToBase64String(blob)); CalendarLinks.Edit(link, false);
+                Check(CalendarLinks.Load().Single().Url == Secret && File.ReadAllText(CalendarLinks.FileName + ".bad") == Convert.ToBase64String(blob), "lost the unreadable encrypted calendar");
+                File.Delete(CalendarLinks.FileName + ".bad");
+                File.Delete(CalendarLinks.FileName); CalendarLinks.Edit(link, false); CalendarLinks.Edit(link, false);
+                string raw = File.ReadAllText(CalendarLinks.FileName); var back = CalendarLinks.Load().Single();
                 Check(back.Url == Secret && back.Name == "Мой календарь" && raw.IndexOf("google") < 0 && Encoding.UTF8.GetString(Convert.FromBase64String(raw)).IndexOf("private") < 0, "address not encrypted");
                 Check(!Directory.GetFiles(Log.Dir, "calendar.dat*").Any(f => File.ReadAllText(f).Contains("private-")), "address in a second file");
-                CalendarLinks.Source = u => { throw new InvalidOperationException("failed: " + u); }; CalendarService.Start(); Pump(300); Check(CalendarService.Connected && CalendarService.Error != null && !CalendarService.Error.Contains("google.com"), "error of the service");
+                CalendarLinks.Source = u => { throw new InvalidOperationException("failed: " + u); };
+                using (File.Open(CalendarLinks.FileName, FileMode.Open, FileAccess.Read, FileShare.None)) CalendarService.Start();
+                CalendarService.Refresh(); Check(CalendarService.Connected, "a locked calendar was never read again");
+                Pump(300); Check(CalendarService.Error != null && !CalendarService.Error.Contains("google.com"), "error of the service");
                 CalendarService.Stop(); CalendarLinks.Source = u => Task.FromResult(Feed("SUMMARY:Тайна\nDTSTART:20260105T100000Z")); CalendarService.Start(); Pump(300); Check(CalendarService.Error == null && CalendarService.Page(new DateTime(2025, 12, 29)).Count == 1, "service"); CalendarLinks.Save(new List<CalendarLink>()); Check(!File.Exists(CalendarLinks.FileName), "address stays after removal"); CalendarService.Refresh(); Check(!CalendarService.Connected, "removed calendar still shown"); CalendarService.Stop();
                 string written = File.Exists(log) ? File.ReadAllText(log).Substring(Math.Min(before, (int)new FileInfo(log).Length)) : ""; Check(!written.Contains("private-") && !written.Contains("anna") && !written.Contains("Тайна"), "private data in the log");
             }
@@ -144,6 +164,9 @@ namespace MacShell
                 var pending = r.Due(now.AddSeconds(10)); r.Plan(fresh, now.AddSeconds(15));
                 Check(pending.Single().Event.Id == "private-meeting-id" && r.Due(now.AddSeconds(20)).Count == 0, "only unshown alarm survives a restart");
                 r.Shown(pending.Single().Event);
+                r.Plan(new List<CalEvent>(), now.AddSeconds(25), false); r.Plan(fresh, now.AddSeconds(30));
+                Check(r.Due(now.AddSeconds(30)).Count == 0, "a brief outage repeated a shown reminder");
+                r.Plan(fresh, now.AddDays(2)); Check(((System.Collections.IDictionary)Get(r, "done")).Count == 0, "expired reminder keys accumulated");
             }
             using (var r = new CalendarReminders()) { r.Plan(fresh, now.AddMinutes(1)); Check(r.Due(now.AddMinutes(1)).Count == 0, "shown alarm repeated after restart"); }
             File.Delete(f);
@@ -200,14 +223,17 @@ namespace MacShell
             var data = ICal.Parse(Feed(Enumerable.Range(8, 9).Select(h => "SUMMARY:Встреча " + h + "\nDTSTART:" + d(t) + "T" + h.ToString("00") + "0000\nDURATION:PT30M").Concat(new[] { "SUMMARY:Завтрашнее\nDTSTART:" + d(t.AddDays(40)) + "T090000\nDURATION:PT1H" }).ToArray()));
             foreach (bool on in new[] { false, true })
             {
-                if (on) CalendarService.Fill(data); else CalendarService.Fill(); var w = new NotesWindow(delegate { }); var clock = Stopwatch.StartNew(); w.Open(primary); while (!w.Settled && clock.ElapsedMilliseconds < 4000) Pump(30); Check(w.Settled, "panel did not open");
-                var agenda = (StackPanel)Get(w, "agenda"); var month = (NotesMonth)Get(w, "month"); var foot = (Border)Get(w, "foot"); if (w.Face.ActualHeight > 0) { month.Choose(t); Pump(50); var face = (FrameworkElement)w.Face; Snapshot(face, "calendar-panel-" + on, 1.5); } Check(foot.ActualHeight < (on ? 500 : 300), "calendar takes the whole panel: " + foot.ActualHeight);
+                if (on) CalendarService.Fill(data); else CalendarService.Fill(); var w = new NotesWindow(delegate { }); var clock = Stopwatch.StartNew();
+                w.List.RenderTransform = new TranslateTransform(60, 0); w.Open(primary); Check(w.List.RenderTransform == null || w.List.RenderTransform.Value.IsIdentity, "interrupted clear shifted the list"); while (!w.Settled && clock.ElapsedMilliseconds < 4000) Pump(30); Check(w.Settled, "panel did not open");
+                var agenda = (StackPanel)Get(w, "agenda"); var month = (NotesMonth)Get(w, "month");
+                if (on) Check(ReferenceEquals(month.Busy, typeof(NotesWindow).GetMethod("Week", Fields).Invoke(w, new object[] { t })), "the selected day expanded six more weeks");
+                var foot = (Border)Get(w, "foot"); if (w.Face.ActualHeight > 0) { month.Choose(t); Pump(50); var face = (FrameworkElement)w.Face; Snapshot(face, "calendar-panel-" + on, 1.5); } Check(foot.ActualHeight < (on ? 500 : 300), "calendar takes the whole panel: " + foot.ActualHeight);
                 if (on)
                 {
                     var scroll = (ScrollViewer)Get(w, "agendaScroll"); Check(((StackPanel)scroll.Content).Children.Count == 9 && scroll.ScrollableHeight > 0, "list of the day"); var later = t.AddDays(40); month.Choose(later); Pump(60); Check(month.Month.Month == later.Month && ((StackPanel)scroll.Content).Children.Count == 1, "another month");
                     var name = ((DockPanel)agenda.Children[1]).Children.OfType<MacText>().Single().Text; Check(name.Contains(later.Day.ToString()), "name of the day"); CalendarService.Fill(ICal.Parse(Feed())); Pump(30); Check(((StackPanel)scroll.Content).Children[0] is MacText, "new events do not come into the open panel");
                 }
-                w.Close(); clock.Restart(); while (w.List.IsVisible && clock.ElapsedMilliseconds < 3000) Pump(30); Pump(300); Check(agenda.Children.Count == 0, "events stay in the hidden panel"); w.Dispose();
+                w.Close(); clock.Restart(); while (w.List.IsVisible && clock.ElapsedMilliseconds < 3000) Pump(30); Pump(300); Check(agenda.Children.Count == 0 && month.Busy == null, "events stay in the hidden panel"); w.Dispose();
             }
             var c = new BannerWindow(null); c.Show(new Toast { Key = "", View = "", Sender = "Календарь", Title = "Созвон с командой", Body = "Через 10 минут, 15:00–16:00\nGoogle Meet", Picture = CalendarView.Sheet(t), Stay = 1500 }, true); Pump(800); Check(c.IsOpen && !BannerWindow.CardVisible, "reminder"); Snapshot((FrameworkElement)Get(c, "panel"), "calendar-card", 2);
             var other = new BannerWindow(null); other.Show(new Toast { Key = "", View = "", Sender = "Telegram", Title = "Новое", Body = "Текст" }); Pump(300); Check(c.IsOpen && other.IsOpen, "a message pushes the reminder away"); Pump(2500); Check(c.Idle && other.IsOpen, "time of the reminder"); other.Out(); Pump(600);
@@ -222,6 +248,10 @@ namespace MacShell
         const string Rich = "UID:rich\nSUMMARY:Созвон с командой\nLOCATION:Переговорная\nX-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\nATTENDEE;CN=\"Иванов, Пётр\";PARTSTAT=ACCEPTED:mailto:p@example.com\nATTENDEE;CN=anna@example.com;PARTSTAT=ACCEPTED:mailto:anna@example.com\nATTENDEE;CUTYPE=RESOURCE;CN=Room;PARTSTAT=ACCEPTED:mailto:r@example.com\nATTENDEE;CN=olga@example.com;PARTSTAT=NEEDS-ACTION:mailto:olga@example.com\nDESCRIPTION:<b>План</b><br><ul><li>первое &amp\\; второе</li><li>третье</li></ul><a href=\"https://www.google.com/url?q=https://example.com/doc%3Fa%3D1&amp\\;sa=D\">документ</a>\\nhttps://example.com/very/long/address/without/any/space/in/it/that/does/not/fit/one/line\\n\\n-::~:~::~:~:~::-\\nJoin with Google Meet: https://meet.google.com/abc-defg-hij\\n-::~:~::~:~:~::-";
         static void EventDetails()
         {
+            var guest = Single("ATTENDEE;CN=" + new string('a', 99) + "😀:mailto:a@example.com").Info.Guests.Single();
+            Check(guest.Name.Length == 99, "cut a guest name inside an emoji");
+            var longName = Single("SUMMARY:" + new string('W', 250)); var card = CalendarCard.View(longName, DateTime.Today, new ScrollViewer(), delegate { }, delegate { }, delegate { });
+            Layout(card, 300, 500); Check(Children<MacText>(card).Any(t => t.Text == longName.Title && (string)t.ToolTip == t.Text), "no full title for a clipped meeting");
             var e = Single(Rich.Replace("UID:rich\n", "")); Same(e.Info.Text, "План\n\n• первое & второе\n• третье\nдокумент (https://example.com/doc?a=1)\nhttps://example.com/very/long/address/without/any/space/in/it/that/does/not/fit/one/line", "description"); Same(string.Join(";", e.Info.Guests.Select(g => g.Name + "=" + g.State)), "Иванов, Пётр=придёт;Вы=придёт;olga@example.com=нет ответа", "guests");
             Same(JoinOf("X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij"), "+meet.google.com", "conference"); Same(JoinOf("LOCATION:https://us02web.zoom.us/j/123?pwd=a"), "+us02web.zoom.us", "zoom"); Same(JoinOf("DESCRIPTION:Вход: https://telemost.yandex.ru/j/123."), "+telemost.yandex.ru", "telemost");
             Same(JoinOf("DESCRIPTION:<a href=\"https://www.google.com/url?q=https://teams.microsoft.com/l/meetup-join/19%253a&amp\\;sa=D\">вход</a>"), "+teams.microsoft.com", "wrapped"); Same(JoinOf("LOCATION:https://calls.example.com/room"), "?calls.example.com", "own service"); Same(JoinOf("DESCRIPTION:см. https://example.com/doc"), "-", "a document is no meeting");

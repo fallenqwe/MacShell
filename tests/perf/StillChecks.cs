@@ -11,6 +11,9 @@ namespace MacShell
         // The still under a living wallpaper: when it is made, and the picture without the icons. Nothing of Windows is changed here.
         static void StillChecks()
         {
+            var turn = typeof(WallpaperStill).GetField("turn", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            int old = (int)turn.GetValue(null); WallpaperStill.Follow(null, new RECT());
+            Check((int)turn.GetValue(null) != old, "a choice without a still left the previous capture running");
             Check(WallpaperStill.IsDesktop(@"C:\T\WallpaperEngineOverride_randomABC.jpg") && WallpaperStill.IsDesktop(@"C:\T\MacShell-wallpaper-1f.jpg") && !WallpaperStill.IsDesktop(@"C:\MacShell-wallpaper-1\cat.jpg") && !WallpaperStill.IsDesktop(@"C:\T\WallpaperEngineLockOverride.jpg") && !WallpaperStill.IsDesktop(null) && !WallpaperStill.IsDesktop(""), "whose picture of the desktop");
             Check(WallpaperStill.IsLock(@"C:\T\WallpaperEngineLockOverride_randomABC.jpg") && WallpaperStill.IsLock("C:/T/MacShell-lock-1f.jpg") && !WallpaperStill.IsLock(@"C:\T\WallpaperEngineOverride.jpg"), "whose picture of the lock screen");
             using (var a = Blend(640, 360, 0)) using (var clean = Blend(640, 360, 0)) using (var other = Blend(640, 360, 120)) using (var icons = new Bitmap(640, 360, PixelFormat.Format32bppRgb))

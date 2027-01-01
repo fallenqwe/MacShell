@@ -236,7 +236,7 @@ namespace MacShell
         public static void AllowTransparency(IntPtr h)
         {
             var b = new BLUR { Flags = 3, Enable = 1, Region = CreateRectRgn(0, 0, -1, -1) };
-            DwmEnableBlurBehindWindow(h, ref b); Native.DeleteObject(b.Region);
+            try { DwmEnableBlurBehindWindow(h, ref b); } finally { Native.DeleteObject(b.Region); }
         }
 
         public static string Long(string p)
@@ -250,7 +250,7 @@ namespace MacShell
         {
             var h = CreateFile(Long(path), 0x80000000, 7, IntPtr.Zero, 3, 0x00100000, IntPtr.Zero);
             if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-            return new FileStream(h, FileAccess.Read, 65536);
+            try { return new FileStream(h, FileAccess.Read, 65536); } catch { h.Dispose(); throw; }
         }
         // WPF gives every thread that touches a bitmap a dispatcher, whose hidden window and atom outlive the thread unless shut down.
         public static void EndThread() { var d = Dispatcher.FromThread(Thread.CurrentThread); if (d != null) d.InvokeShutdown(); }
@@ -277,7 +277,7 @@ namespace MacShell
             this.ui = ui; proc = Proc; lastType = Environment.TickCount - 100000;
             var ready = new ManualResetEvent(false);
             thread = new Thread(delegate () { disp = Dispatcher.CurrentDispatcher; watch = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Send, delegate { Watch(); }, disp); watch.Stop(); ready.Set(); Dispatcher.Run(); Remove(); }) { IsBackground = true, Name = "LookHook", Priority = ThreadPriority.Highest };
-            thread.SetApartmentState(ApartmentState.STA); thread.Start(); ready.WaitOne();
+            thread.SetApartmentState(ApartmentState.STA); thread.Start(); ready.WaitOne(); ready.Dispose();
         }
 
         // Zero removes the hook. Handling stops at once; the hook itself goes a moment later.
@@ -402,10 +402,11 @@ namespace MacShell
     class LookSelection : IDisposable
     {
         internal static T WithDesktop<T>(Func<IFolderView2, T> action) { return Worker.WithDesktop(action); }
-        readonly Action<LookItem> done; Worker worker; int? timeout; static int running;
+        readonly Action<LookItem> done; Worker worker; int? timeout; static int running; bool disposed;
         public LookSelection(Action<LookItem> done) { this.done = done; }
         public void Ask(IntPtr h)
         {
+            if (disposed) return; // a movement posted by the hook can arrive after Stop
             if (worker == null)
             {
                 // A thread stuck inside Explorer cannot see Quit. Count it even across feature switches.
@@ -417,33 +418,33 @@ namespace MacShell
         public void Forget() { if (worker != null) worker.Forget(); }
         public bool Stuck { get { int s = worker == null ? 0 : worker.BusySince; return s != 0 && unchecked(Environment.TickCount - s) > 3000; } }
         public void Restart(bool failed = false) { if (worker != null) worker.Quit(); worker = null; timeout = failed ? (int?)Environment.TickCount : null; }
-        public void Dispose() { if (worker != null) { worker.Quit(); worker.Join(); } }
+        public void Dispose() { disposed = true; Restart(); } // never wait for Explorer on the UI thread
 
         class Worker
         {
             readonly Action<LookItem> done; readonly AutoResetEvent wake = new AutoResetEvent(false); readonly Thread thread;
-            volatile IntPtr request; volatile bool quit, forget; public volatile int BusySince;
+            IntPtr request; volatile bool quit; bool forget; public volatile int BusySince;
             IShellBrowser browser; IntPtr browserTop, browserTab;
 
             public Worker(Action<LookItem> done)
             {
                 this.done = done; thread = new Thread(delegate () { try { Run(); } finally { lock (wake) wake.Dispose(); Interlocked.Decrement(ref running); } }) { IsBackground = true, Name = "LookSelection" };
                 thread.SetApartmentState(ApartmentState.STA); Interlocked.Increment(ref running);
-                try { thread.Start(); } catch { Interlocked.Decrement(ref running); throw; }
+                try { thread.Start(); } catch { wake.Dispose(); Interlocked.Decrement(ref running); throw; }
             }
-            public void Ask(IntPtr h) { request = h; wake.Set(); }
-            public void Forget() { forget = true; wake.Set(); }
+            public void Ask(IntPtr h) { lock (wake) { request = h; wake.Set(); } }
+            public void Forget() { lock (wake) { request = IntPtr.Zero; forget = true; wake.Set(); } }
             public void Quit() { lock (wake) { quit = true; wake.Set(); } }
-            public void Join() { thread.Join(1000); }
 
             void Run()
             {
                 while (true)
                 {
                     wake.WaitOne();
+                    IntPtr h; bool drop;
+                    lock (wake) { h = request; request = IntPtr.Zero; drop = forget; forget = false; }
                     if (quit) { Drop(); return; }
-                    IntPtr h = request; request = IntPtr.Zero;
-                    if (forget) { forget = false; if (h == IntPtr.Zero) { Drop(); continue; } }
+                    if (drop && h == IntPtr.Zero) Drop();
                     if (h == IntPtr.Zero) continue;
                     BusySince = Environment.TickCount | 1;
                     var item = new LookItem { Owner = h };
@@ -465,7 +466,7 @@ namespace MacShell
                     Drop(); browser = Find(top, tab, desktop); browserTop = top; browserTab = tab;
                 }
                 if (browser == null) return;
-                object view = null, array = null, chosen = null;
+                object view = null, array = null, chosen = null, focused = null, candidate = null;
                 try
                 {
                     if (browser.QueryActiveShellView(out view) != 0 || view == null) { Drop(); return; }
@@ -477,24 +478,24 @@ namespace MacShell
                     if (n > 1)
                     {
                         // With several selected, follow the focused one, as the arrow keys move it.
-                        int f; Guid ii = typeof(IShellItem).GUID; object focused = null;
+                        int f; Guid ii = typeof(IShellItem).GUID;
                         if (fv.GetFocusedItem(out f) == 0 && f >= 0 && fv.GetItem(f, ref ii, out focused) == 0 && focused != null)
                         {
                             string want = Name(focused, 0x80028000);
                             for (int k = 0; k < Math.Min(n, 50) && chosen == null; k++)
                             {
-                                object o; if (a.GetItemAt(k, out o) != 0) break;
-                                if (Name(o, 0x80028000) == want) chosen = o; else Free(o);
+                                if (a.GetItemAt(k, out candidate) != 0) break;
+                                if (Name(candidate, 0x80028000) == want) chosen = candidate; else Free(candidate);
+                                candidate = null;
                             }
                         }
-                        Free(focused);
                     }
                     if (chosen == null && a.GetItemAt(0, out chosen) != 0) return;
                     string fs = Name(chosen, 0x80058000); // SIGDN_FILESYSPATH
                     item.FileSystem = fs != null; item.Name = Name(chosen, 0);
                     item.Path = fs ?? Name(chosen, 0x80028000);
                 }
-                finally { Free(chosen); Free(array); Free(view); }
+                finally { Free(candidate); Free(focused); Free(chosen); Free(array); Free(view); }
             }
             static string Name(object o, uint kind)
             {
@@ -704,14 +705,14 @@ namespace MacShell
         void LoadPdf(LookContent c, string path)
         {
             var pdf = new LookPdf(path, maxW * 0.8, maxH * 0.8); int began = Environment.TickCount;
-            while (!pdf.Ready.WaitOne(50))
+            while (!pdf.Ready.Task.Wait(50))
             {
                 if (cancelled) { pdf.Dispose(); return; }
                 if (unchecked(Environment.TickCount - began) > 15000) { pdf.Dispose(); pdf = null; break; }
             }
             if (pdf != null && pdf.Error == null) { c.Kind = LookKind.Pdf; c.Pdf = pdf; return; }
-            Fallback(c, true); c.Note = pdf == null ? "Не удалось показать содержимое" : pdf.Error;
             if (pdf != null) pdf.Dispose();
+            Fallback(c, true); c.Note = pdf == null ? "Не удалось показать содержимое" : pdf.Error;
         }
 
         void Fallback(LookContent c, bool large)
@@ -822,10 +823,16 @@ namespace MacShell
             Array.Resize(ref b, n); return b;
         }
 
-        bool LoadText(LookContent c, string path)
+        internal static bool LoadText(LookContent c, string path)
         {
             byte[] b; bool cut;
-            using (var fs = LookNative.Open(path)) { b = Read(fs, 8192); if (Decoding(b, true) == null) return false; fs.Position = 0; b = Read(fs, TextLimit); cut = fs.Length > b.Length; }
+            using (var fs = LookNative.Open(path))
+            {
+                b = Read(fs, 8192); if (Decoding(b, true) == null) return false;
+                long length = fs.Length;
+                if (length > b.Length) { fs.Position = 0; b = Read(fs, (int)Math.Min(length, TextLimit)); }
+                cut = length > b.Length;
+            }
             Encoding e = Decoding(b, false); if (e == null) return false;
             int skip = e.GetPreamble().Length; if (skip > 0) { var p = e.GetPreamble(); for (int i = 0; i < skip; i++) if (i >= b.Length || b[i] != p[i]) { skip = 0; break; } }
             string s = e.GetString(b, skip, b.Length - skip); if (cut) s = s.TrimEnd('\uFFFD');
@@ -833,7 +840,13 @@ namespace MacShell
             foreach (string line in s.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
             {
                 string l = line.Replace("\t", "    ").Replace("\0", "");
-                if (l.Length <= 1000) lines.Add(l); else for (int i = 0; i < l.Length; i += 1000) lines.Add(l.Substring(i, Math.Min(1000, l.Length - i)));
+                if (l.Length <= 1000) lines.Add(l);
+                else for (int i = 0; i < l.Length; )
+                {
+                    int n = Math.Min(1000, l.Length - i);
+                    if (i + n < l.Length && char.IsSurrogatePair(l, i + n - 1)) n--;
+                    lines.Add(l.Substring(i, n)); i += n;
+                }
             }
             if (cut) { lines.Add(""); lines.Add("Показаны первые 512 КБ."); }
             c.Kind = LookKind.Text; c.Lines = lines; return true;
@@ -888,8 +901,12 @@ namespace MacShell
                     int flags = BitConverter.ToUInt16(d, p + 8), nl = BitConverter.ToUInt16(d, p + 28), xl = BitConverter.ToUInt16(d, p + 30), cl = BitConverter.ToUInt16(d, p + 32);
                     long full = BitConverter.ToUInt32(d, p + 24); if (p + 46 + nl + xl > d.Length) break;
                     if (full == 0xFFFFFFFF) for (int x = p + 46 + nl; x + 12 <= p + 46 + nl + xl; x += 4 + BitConverter.ToUInt16(d, x + 2)) if (BitConverter.ToUInt16(d, x) == 1) { full = BitConverter.ToInt64(d, x + 4); break; }
-                    string name = ((flags & 0x800) != 0 ? Encoding.UTF8 : ZipName(d, p + 46, nl)).GetString(d, p + 46, nl);
-                    sum += full; if (list.Count < 5000) list.Add(new[] { name.Replace('\\', '/'), name.EndsWith("/") ? "" : Size(full) });
+                    if (list.Count < 5000)
+                    {
+                        string name = ((flags & 0x800) != 0 ? Encoding.UTF8 : ZipName(d, p + 46, nl)).GetString(d, p + 46, nl);
+                        list.Add(new[] { name.Replace('\\', '/'), name.EndsWith("/") ? "" : Size(full) });
+                    }
+                    sum += full;
                     p += 46 + nl + xl + cl;
                 }
                 if (total > 0 && list.Count == 0) { Fallback(c, true); c.Note = "Не удалось прочитать архив"; return; }
@@ -960,7 +977,7 @@ namespace MacShell
     class LookPdf : IDisposable
     {
         const long InMemory = 64L << 20;
-        public readonly ManualResetEvent Ready = new ManualResetEvent(false);
+        public readonly System.Threading.Tasks.TaskCompletionSource<bool> Ready = new System.Threading.Tasks.TaskCompletionSource<bool>();
         public string Error; public Size[] Pages; public BitmapSource First; public int FirstWidth; // set before Ready
         public event Action<int, int, BitmapSource> Rendered; // page, requested width, picture; null when the page is broken
         readonly string path; readonly double fitW, fitH; readonly object gate = new object(); readonly AutoResetEvent wake = new AutoResetEvent(false);
@@ -974,14 +991,15 @@ namespace MacShell
         // Replaces the whole wish list, most important first. A page being rendered that is no longer wanted is abandoned.
         public void Want(List<KeyValuePair<int, int>> list)
         {
-            lock (gate) { wanted = list; if (page != null && !list.Contains(busy)) page.Cancel(); }
-            wake.Set();
+            lock (gate) { if (disposed) return; wanted = list; if (page != null && !list.Contains(busy)) page.Cancel(); wake.Set(); }
         }
         public void Dispose()
         {
-            if (disposed) return; disposed = true; Rendered = null;
-            lock (gate) { wanted = new List<KeyValuePair<int, int>>(); stop.Cancel(); if (page != null) page.Cancel(); }
-            wake.Set();
+            lock (gate)
+            {
+                if (disposed) return; disposed = true; Rendered = null;
+                wanted.Clear(); stop.Cancel(); if (page != null) page.Cancel(); wake.Set();
+            }
         }
 
         void Run()
@@ -1004,13 +1022,13 @@ namespace MacShell
                     FirstWidth = (int)Math.Max(1, Pages[0].Width * Math.Min(fitW / Pages[0].Width, fitH / Pages[0].Height));
                     First = Render(doc, 0, FirstWidth, stop.Token);
                 }
-                catch (OperationCanceledException) { return; }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
                 catch (Exception e)
                 {
                     Error = e.HResult == unchecked((int)0x8007052B) ? "PDF защищён паролем" : "PDF повреждён или не поддерживается";
                     Log.Write("look: pdf 0x" + e.HResult.ToString("X8")); return;
                 }
-                Ready.Set();
+                Ready.TrySetResult(true);
                 while (!disposed)
                 {
                     wake.WaitOne();
@@ -1036,7 +1054,8 @@ namespace MacShell
             {
                 if (doc != null) Marshal.ReleaseComObject(doc);
                 if (file != null) file.Dispose();
-                Ready.Set(); LookNative.EndThread();
+                lock (gate) { disposed = true; Rendered = null; wake.Dispose(); stop.Dispose(); }
+                Ready.TrySetResult(true); LookNative.EndThread();
             }
         }
         static T Wait<T>(System.Threading.Tasks.Task<T> t) { return t.GetAwaiter().GetResult(); }
@@ -1484,10 +1503,11 @@ namespace MacShell
             t.Tick += delegate { if (opened) draw(); else if (unchecked(Environment.TickCount - began) > 8000) fail(); };
             m.MediaOpened += delegate
             {
+                if (closing || media != m || item != mine) return;
                 opened = true; bar.Visibility = Visibility.Visible; draw();
                 if (!c.Audio && m.NaturalVideoWidth > 0) { double w, h; Fit(m.NaturalVideoWidth / mon.Scale, m.NaturalVideoHeight / mon.Scale + 44, out w, out h); Place(w, h); sub.Text = m.NaturalVideoWidth + " × " + m.NaturalVideoHeight + " · " + c.Header; }
             };
-            m.MediaEnded += delegate { playing = false; m.Pause(); icon.Text = "\uE768"; draw(); };
+            m.MediaEnded += delegate { if (closing || media != m || item != mine) return; playing = false; m.Pause(); icon.Text = "\uE768"; draw(); };
             m.MediaFailed += delegate { fail(); };
             t.Start(); m.Source = new Uri(item.Path); m.Play();
             return g;

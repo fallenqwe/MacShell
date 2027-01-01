@@ -45,14 +45,31 @@ namespace MacShell
         internal static Func<bool> Hush = () => MacShell.Quiet.On == true; // tests replace it
         static string FileName { get { return Path.Combine(Log.Dir, "notes-seen.txt"); } }
         static DispatcherTimer timer; static Dispatcher ui; static List<Note> known; static DateTime seen; static bool busy, again, told, centre; static int seq;
+        static readonly object saving = new object(); static DateTime? pending;
         public static void Start()
         {
             ui = Dispatcher.CurrentDispatcher; seen = DateTime.UtcNow; centre = false;
-            try { string s = Exchange.Read(FileName); long t; if (s != null && long.TryParse(s.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out t) && t > 0 && t < DateTime.UtcNow.Ticks) seen = new DateTime(t, DateTimeKind.Utc); else Save(); } catch (Exception e) { NotesSystem.Fail("seen", e); }
+            DateTime? mark; lock (saving) mark = pending;
+            if (mark.HasValue) seen = mark.Value;
+            else try { string s = Exchange.Read(FileName); long t; if (s != null && long.TryParse(s.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out t) && t > 0 && t < DateTime.UtcNow.Ticks) seen = new DateTime(t, DateTimeKind.Utc); else Save(seen); } catch (Exception e) { NotesSystem.Fail("seen", e); }
             timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(12) }; timer.Tick += delegate { Look(); }; timer.Start(); Look();
         }
         public static void Stop() { if (timer == null) return; timer.Stop(); timer = null; seq++; busy = again = false; known = null; Set(0, false); }
-        static void Save() { try { Exchange.Write(FileName, seen.Ticks.ToString(CultureInfo.InvariantCulture), true, durable: false); } catch (Exception e) { NotesSystem.Fail("seen", e); } }
+        static void Save(DateTime mark) { try { Exchange.Write(FileName, mark.Ticks.ToString(CultureInfo.InvariantCulture), true, durable: false); } catch (Exception e) { NotesSystem.Fail("seen", e); } }
+        // One writer owns the temporary file. A quick restart sees the newest mark even before it reaches disk.
+        static void Remember()
+        {
+            lock (saving) { bool busy = pending.HasValue; pending = seen; if (busy) return; }
+            Task.Run(delegate
+            {
+                for (;;)
+                {
+                    DateTime mark; lock (saving) mark = pending.Value;
+                    Save(mark);
+                    lock (saving) if (pending == mark) { pending = null; return; }
+                }
+            });
+        }
         // Only the list which was actually drawn advances the mark. A read while a reply is being edited waits for the next redraw.
         public static void Presented(List<Note> notes)
         {
@@ -60,7 +77,7 @@ namespace MacShell
             var now = DateTime.UtcNow;
             foreach (var n in notes) { var time = n.Time.ToUniversalTime(); if (time > seen && time <= now) seen = time; }
         }
-        public static void Centre(bool open) { centre = open; if (timer == null) return; if (!open) Task.Run(new Action(Save)); Set(0, Quiet); if (!open) Look(); }
+        public static void Centre(bool open) { centre = open; if (timer == null) return; if (!open) Remember(); Set(0, Quiet); if (!open) Look(); }
         public static void Look()
         {
             if (timer == null) return; if (busy) { again = true; return; } busy = true; int mine = seq; var before = known; var source = NotesModule.Source; var hush = Hush;

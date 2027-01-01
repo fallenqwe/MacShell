@@ -21,6 +21,7 @@ namespace MacShell
         }
         static void YandexChecks()
         {
+            PlayerCover();
             var yandex = new TestYandex(); var spotify = new TestPlayer();
             try { YandexSessions(yandex, spotify); YandexClicks(yandex, spotify); YandexLooks(yandex); PlayerPair(yandex, spotify); }
             finally { foreach (var player in new PlayerModule[] { yandex, spotify }) ((DockWorker)Get(player, "worker")).Stop(); }
@@ -37,6 +38,19 @@ namespace MacShell
                 m.Repeat = CcMusic.Next(m.Repeat);
             }
             YandexProcess(); YandexConfig();
+        }
+        static void PlayerCover()
+        {
+            var p = new TestYandex(); var worker = (DockWorker)Get(p, "worker");
+            var sample = new CcMusic { Width = 1, Height = 1, Pixels = new byte[4] };
+            var original = PlayerModule.Fake; PlayerModule.Fake = () => sample;
+            try
+            {
+                worker.Post(() => typeof(PlayerModule).GetMethod("Read", Fields).Invoke(p, null));
+                worker.Stop(); Check(worker.Join(3000), "player cover worker stalled");
+                Check(sample.Image != null && sample.Image.IsFrozen && sample.Pixels == null, "next media event can lose the cover before the UI runs");
+            }
+            finally { Set(p, "stopped", true); PlayerModule.Fake = original; worker.Stop(); }
         }
         static void Press(DependencyObject root, string name)
         {

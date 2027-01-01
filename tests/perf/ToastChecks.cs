@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -59,12 +60,15 @@ namespace MacShell
                 Check(BannerWindow.Free(Enumerable.Range(0, c.Have.Length / 2).Select(i => new KeyValuePair<double, double>(c.Have[i * 2], c.Have[i * 2 + 1])), 100, 1000) == c.At, "place of a card, expected " + c.At);
             BannerRow.Gone(); Check(BannerRow.Next("reminder", false, true) && !BannerRow.Many, "first card"); // a reminder alone is no row
 
+            var reader = new ToastReader(); var wake = ((AutoResetEvent)Get(reader, "wake")).SafeWaitHandle;
+            reader.Stop(); reader.Hush("closed"); reader.Look(IntPtr.Zero); reader.Stop();
+            Check(wake.IsClosed && ((System.Collections.Concurrent.ConcurrentQueue<Action>)Get(reader, "jobs")).IsEmpty, "stopped reader still holds a handle or a job");
             There("toasts-there");
         }
         // This program once more, on a desktop that nobody sees.
         static void There(string mode)
         {
-            IntPtr desk = CreateDesktop("MacShellToastTest", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero); Check(desk != IntPtr.Zero, "no test desktop");
+            IntPtr desk = CreateDesktop("MacShellToastTest", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero); Check(desk != IntPtr.Zero, "no test desktop, error " + Marshal.GetLastWin32Error());
             try
             {
                 // Only a process that starts there has all its threads there.
@@ -119,6 +123,12 @@ namespace MacShell
                 listed = "Unseen"; stack.Hush(); wait("the centre shows the message", () => open() == "Call", 1500); ToastPump(1000); Check(open() == "Call" && natives == before, "hushed card came back");
                 centre = false; take("all"); wait("nothing left", () => open() == "", 5000); NotesModule.OpenForTests = null; ToastPump(5500);
                 put("message", "Alone"); wait("one alone", () => open() == "Alone" && away(), 3000); Check(Math.Abs(place(card("Alone")).Top - first.Top) < 2, "not in the first place");
+                // A toast that stays up for hours is read again and again: nothing may be left behind by that.
+                long left = Task.Run(delegate
+                {
+                    var reader = new ToastReader(); var step = typeof(ToastReader).GetMethod("Step", Fields); Func<long> mine = delegate { for (int i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); } using (var self = Process.GetCurrentProcess()) return self.PrivateMemorySize64; };
+                    try { for (int i = 0; i < 100; i++) step.Invoke(reader, new object[] { h }); long had = mine(); for (int i = 0; i < 1000; i++) step.Invoke(reader, new object[] { h }); return mine() - had; } finally { reader.Stop(); }
+                }).Result; Console.WriteLine("a thousand readings leave " + left / 1024 + " KB"); Check(left < 2500000, "reading toasts leaves memory behind");
                 take("all"); wait("all gone", () => open() == "", 5000); Check(natives == before, "Windows showed a toast at the end");
             }
             finally { NotesModule.OpenForTests = null; toasts.Stop(); stack.Dispose(); NotesToasts.TestClass = NotesToasts.TestTitle = null; NotesModule.Source = new NotesSystem(); BannerRow.Gone(); host.StandardInput.Close(); if (!host.WaitForExit(3000)) host.Kill(); }

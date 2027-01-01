@@ -77,7 +77,7 @@ namespace MacShell
 
         public void Stop()
         {
-            running = false; if (current == this) current = null;
+            running = false; if (current == this) current = null; if (live == this) live = null;
             Shell.ForegroundChanged -= OnForeground;
             Shell.WindowsChanged -= OnWindows;
             Shell.DisplaysChanged -= OnDisplays;
@@ -118,8 +118,8 @@ namespace MacShell
             foreach (var m in MonitorInfo.All())
             {
                 Bar b = null;
-                try { b = new Bar(this, m); bars.Add(b); b.Place(); b.ApplyVisibility(); }
-                catch (Exception e) { Log.Error("bar create " + m.Device, e); if (b != null && !bars.Contains(b)) b.Close(); }
+                try { b = new Bar(this, m); b.Place(); b.ApplyVisibility(); bars.Add(b); }
+                catch (Exception e) { Log.Error("bar create " + m.Device, e); if (b != null) Try("bar close", b.Close); }
             }
             Front(); UpdateTray(); UpdateVolume(); UpdateClock(); UpdateBattery(); UpdatePeripherals(); UpdateWeather(); UpdateMicUse(); UpdatePlaceUse(); UpdateMarks();
             foreach (var b in bars) { b.LayoutLabel.Text = layoutText; SetNetwork(b); }
@@ -311,6 +311,7 @@ namespace MacShell
                 b.ApplyVisibility();
                 if (!b.Visible) DismissPanel(b.Monitor);
             }
+            if (weatherPanel != null && !Features.Active("weather")) CloseFlyout();
             if (flyout != null && !Features.Active("cc") && bars.Any(b => b.Centre == flyoutOwner)) CloseFlyout();
         }
 
@@ -430,12 +431,13 @@ namespace MacShell
 
         void Toggle(Bar bar, BarButton owner, Func<FrameworkElement> content)
         {
-            bool same = flyoutOwner == owner; CloseFlyout(); if (same) return;
+            bool same = flyoutOwner == owner && !flyoutRight; CloseFlyout(); if (same) return;
             if (SpotlightModule.HostedOn(bar.Monitor)) SpotlightModule.Dismiss();
             if (NotesModule.HostedOn(bar.Monitor)) NotesModule.Dismiss();
             FrameworkElement c = content(); if (c == null) return;
             owner.Open = true; flyoutOwner = owner;
-            flyout = new Flyout(bar.Monitor, c, owner, delegate (POINT p) { return bars.Any(b => b.Visible && b.Hit(p)); }, CloseFlyout);
+            try { flyout = new Flyout(bar.Monitor, c, owner, delegate (POINT p) { return bars.Any(b => b.Visible && b.Hit(p)); }, CloseFlyout); }
+            catch { CloseFlyout(); throw; }
         }
 
         // From the control centre: the network panel in its place.
@@ -687,18 +689,22 @@ namespace MacShell
                 PositionX = x, PositionY = y, Width = w, Height = h, WindowStyle = unchecked((int)0x80000000),
                 ExtendedWindowStyle = (int)(Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | 0x8) // topmost
             });
-            s.AddHook(hook);
-            s.CompositionTarget.BackgroundColor = Colors.Transparent;
-            Native.MakeOverlay(s.Handle, false);
-            int yes = 1; Native.DwmSetWindowAttribute(s.Handle, 12, ref yes, 4); // stay visible during "peek at desktop"
-            // Correct whether or not WPF runs per-monitor aware in this process.
-            double k = m.Scale / s.CompositionTarget.TransformToDevice.M11;
-            if (Math.Abs(k - 1) > 0.001) root.LayoutTransform = new ScaleTransform(k, k);
-            var back = new Border { Child = root, Background = Brushes.Transparent, UseLayoutRounding = true, SnapsToDevicePixels = true };
-            TextOptions.SetTextRenderingMode(back, TextRenderingMode.Grayscale); // ClearType fringes over a translucent window
-            if (!Native.EnableAcrylic(s.Handle, abgr)) back.Background = Theme.Panel;
-            s.RootVisual = back;
-            return s;
+            try
+            {
+                s.AddHook(hook);
+                s.CompositionTarget.BackgroundColor = Colors.Transparent;
+                Native.MakeOverlay(s.Handle, false);
+                int yes = 1; Native.DwmSetWindowAttribute(s.Handle, 12, ref yes, 4); // stay visible during "peek at desktop"
+                // Correct whether or not WPF runs per-monitor aware in this process.
+                double k = m.Scale / s.CompositionTarget.TransformToDevice.M11;
+                if (Math.Abs(k - 1) > 0.001) root.LayoutTransform = new ScaleTransform(k, k);
+                var back = new Border { Child = root, Background = Brushes.Transparent, UseLayoutRounding = true, SnapsToDevicePixels = true };
+                TextOptions.SetTextRenderingMode(back, TextRenderingMode.Grayscale); // ClearType fringes over a translucent window
+                if (!Native.EnableAcrylic(s.Handle, abgr)) back.Background = Theme.Panel;
+                s.RootVisual = back;
+                return s;
+            }
+            catch { s.Dispose(); throw; }
         }
 
         // An icon of another program. It gets the clicks as they are: many tell a press from a release and a double click from two.
@@ -770,7 +776,7 @@ namespace MacShell
                     Fill(hidden, more ? all.Where(i => !i.Shown).ToList() : new List<TrayIcon>());
                     Fill(shown, all.Where(i => i.Shown).ToList());
                 }
-                Fit();
+                FitTray();
                 if (!layout) return;
                 if (Monitor.Primary) { source.RootVisual.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { if (!closed) foreach (var p in new[] { hidden, shown }) foreach (TrayButton b in p.Children) b.Place(); })); }
             }
@@ -901,9 +907,13 @@ namespace MacShell
             // Shows the buttons of the functions that are on.
             public void Fit()
             {
-                ShowWeather(); bool tray = Features.Active("tray") && !Taskbar.Peeking; ChevronIcon.Text = tray ? (hidden.Children.Count > 0 ? "\uE76C" : "\uE76B") : Taskbar.Peeking ? "\uE70E" : "\uE70D"; chevron.Visibility = (tray ? behind || carrying : Taskbar.Managed) ? Visibility.Visible : Visibility.Collapsed;
+                ShowWeather(); FitTray();
                 search.Visibility = Features.Active("spot") ? Visibility.Visible : Visibility.Collapsed;
                 Centre.ClickMode = Features.Active("cc") ? ClickMode.Press : ClickMode.Release;
+            }
+            void FitTray()
+            {
+                bool tray = Features.Active("tray") && !Taskbar.Peeking; ChevronIcon.Text = tray ? (hidden.Children.Count > 0 ? "\uE76C" : "\uE76B") : Taskbar.Peeking ? "\uE70E" : "\uE70D"; chevron.Visibility = (tray ? behind || carrying : Taskbar.Managed) ? Visibility.Visible : Visibility.Collapsed;
             }
 
             // Reserves the edge and moves there. Repeated calls change nothing unless the shell grants another place.
@@ -931,20 +941,24 @@ namespace MacShell
             }
             public bool Owns(IntPtr h) { return h == source.Handle || Content.IsMouseCaptureWithin; }
             public bool Hit(POINT p) { return p.X >= rect.Left && p.X < rect.Right && p.Y >= rect.Top && p.Y < rect.Bottom; }
-            public void Close() { if (closed) return; closed = true; Visible = false; appbar.Release(); source.Dispose(); }
+            public void Close() { if (closed) return; closed = true; Visible = false; try { appbar.Release(); } finally { source.Dispose(); } }
         }
 
         // A menu or panel under a bar button.
         internal class Flyout
         {
             public readonly MonitorInfo Monitor;
-            readonly HwndSource source; readonly DispatcherTimer poll; readonly FrameworkElement content; RECT rect; readonly bool hotkey;
+            HwndSource source; DispatcherTimer poll; readonly FrameworkElement content; RECT rect; bool hotkey, closed;
             readonly Func<POINT, bool> onBar; readonly Action close;
             static readonly int[] Buttons = { 1, 2, 4, 5, 6 }; readonly bool[] down = new bool[Buttons.Length];
 
             public Flyout(MonitorInfo m, FrameworkElement content, FrameworkElement owner, Func<POINT, bool> onBar, Action close)
             {
                 Monitor = m; this.content = content; this.onBar = onBar; this.close = close;
+                try { Open(m, owner); } catch { Close(); throw; }
+            }
+            void Open(MonitorInfo m, FrameworkElement owner)
+            {
                 Point a = owner.PointToScreen(new Point(0, 0)), b = owner.PointToScreen(new Point(0, owner.ActualHeight));
                 source = Overlay("MacShellMenu", (int)a.X, (int)b.Y, 10, 10, content, m, Theme.Acrylic(Theme.Glass), Proc);
                 source.CompositionTarget.RenderMode = RenderMode.SoftwareOnly; // every window drawn by the graphics card leaves 4 handles behind after closing; a menu opens often
@@ -978,7 +992,7 @@ namespace MacShell
             IntPtr Proc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
             {
                 if (msg == 0x21) { handled = true; return new IntPtr(3); }
-                if (msg == 0x312) { handled = true; source.Dispatcher.BeginInvoke(close); }
+                if (msg == 0x312) { handled = true; source.Dispatcher.BeginInvoke(new Action(delegate { if (!closed) close(); })); }
                 return IntPtr.Zero;
             }
             void Poll()
@@ -998,9 +1012,11 @@ namespace MacShell
             }
             public void Close()
             {
-                poll.Stop();
+                if (closed) return; closed = true;
+                if (poll != null) poll.Stop();
                 if (hotkey) Win.UnregisterHotKey(source.Handle, 1);
-                var cleanup = content.Tag as Action; if (cleanup != null) cleanup();
+                var cleanup = content.Tag as Action; if (cleanup != null) Try("panel cleanup", cleanup);
+                if (source == null) return;
                 Native.ShowWindow(source.Handle, Native.SW_HIDE);
                 source.Dispatcher.BeginInvoke(new Action(source.Dispose)); // may be inside this window's own click event
             }

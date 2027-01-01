@@ -29,7 +29,7 @@ namespace MacShell
             public RECT Outer, Frame; // with the invisible borders, and without
             public bool Aside; public Rect Rest; // Stage Manager: it lies at the left as a picture, there
             public readonly List<Thumb> Thumbs = new List<Thumb>();
-            public string IconKey { get { return string.IsNullOrEmpty(W.Aumid) && string.IsNullOrEmpty(W.ExePath) ? "|" + W.Handle : W.Aumid + "|" + W.ExePath; } }
+            public string IconKey { get { return (string.IsNullOrEmpty(W.Aumid) && string.IsNullOrEmpty(W.ExePath) ? "|" + W.Handle : W.Aumid + "|" + W.ExePath) + "|" + (int)Math.Round(20 * Stage.Monitor.Scale); } }
         }
 
         static MissionModule current;
@@ -40,7 +40,7 @@ namespace MacShell
         internal Tile Selected;
         Tile pressed; bool down, activated, focused, stopped; volatile bool rendering; volatile int runs, beat, guards; volatile bool stalled; int opened; int warm, away, focusAt; IntPtr before; POINT cursor;
         double dim, dimFrom, dimTo; readonly Stopwatch clock = new Stopwatch(); DispatcherTimer watch, prewarm;
-        DockWorker worker; static readonly Dictionary<string, BitmapSource> icons = new Dictionary<string, BitmapSource>();
+        DockWorker worker; readonly Dictionary<string, BitmapSource> icons = new Dictionary<string, BitmapSource>(); readonly HashSet<string> asked = new HashSet<string>();
 
         // ---------------------------------------------------------------- for the other modules, UI thread only
         public static bool IsOpen { get { return current != null && current.Now != Phase.Closed && current.Now != Phase.Closing; } }
@@ -540,21 +540,26 @@ namespace MacShell
         }
 
         // ---------------------------------------------------------------- icons for the labels, loaded in the background
-        static BitmapSource Icon(Tile t) { BitmapSource b; icons.TryGetValue(t.IconKey, out b); return b; }
+        BitmapSource Icon(Tile t) { BitmapSource b; icons.TryGetValue(t.IconKey, out b); return b; }
         bool macIcons = Features.Active("icons");
-        void OnFeatures() { if (macIcons != Features.Active("icons")) { macIcons = !macIcons; icons.Clear(); } }
+        void OnFeatures() { if (macIcons != Features.Active("icons")) { macIcons = !macIcons; icons.Clear(); asked.Clear(); if (IsOpen) LoadIcons(); } }
         void LoadIcons()
         {
-            foreach (var g in Tiles.GroupBy(t => t.IconKey))
+            DockIcons.Retain(icons, asked, Tiles.Select(t => t.IconKey)); bool mac = macIcons;
+            foreach (var t in Tiles)
             {
-                if (icons.ContainsKey(g.Key)) continue;
+                string key = t.IconKey; if (!asked.Add(key)) continue;
                 if (worker == null) worker = new DockWorker();
-                var w = g.First().W; string key = g.Key; int px = (int)Math.Round(20 * g.Max(t => t.Stage.Monitor.Scale)); var ui = Dispatcher.CurrentDispatcher;
+                var w = t.W; int px = (int)Math.Round(20 * t.Stage.Monitor.Scale); var ui = Dispatcher.CurrentDispatcher;
                 worker.Post(delegate
                 {
-                    var names = new List<string>(); if (!string.IsNullOrEmpty(w.Aumid)) names.Add("shell:AppsFolder\\" + w.Aumid); if (w.ExePath != null) names.Add(w.ExePath);
-                    var b = DockIcons.App(names, w.Handle, px, px)[0]; if (b == null) return;
-                    ui.BeginInvoke(new Action(delegate { icons[key] = b; if (Now == Phase.Open && Selected != null && Selected.IconKey == key) Guard(Redraw); }));
+                    BitmapSource b = null;
+                    try
+                    {
+                        var names = new List<string>(); if (!string.IsNullOrEmpty(w.Aumid)) names.Add("shell:AppsFolder\\" + w.Aumid); if (w.ExePath != null) names.Add(w.ExePath);
+                        b = DockIcons.App(names, w.Handle, px, px)[0];
+                    }
+                    finally { ui.BeginInvoke(new Action(delegate { if (stopped || mac != macIcons || !DockIcons.Current(asked, key)) return; if (b == null) { asked.Remove(key); return; } icons[key] = b; if (Now == Phase.Open && Selected != null && Selected.IconKey == key) Guard(Redraw); })); }
                 });
             }
         }
@@ -675,9 +680,8 @@ namespace MacShell
                 double h = 28 * k, top = t.To.Bottom + 9 * k; Rect room = owner.LabelRoom(t, top, h);
                 double pad = 10 * k, ico = icon == null ? 0 : 20 * k, sep = icon == null ? 0 : 6 * k, fixedW = 2 * pad + ico + sep;
                 string title = Native.Text(t.W.Handle); if (title.Length == 0) title = t.W.Title;
-                var text = Text(title.Replace('\n', ' ').Replace('\r', ' '), 13 * k, Theme.Text.Dark, FontWeights.Medium);
                 double max = Math.Min(Math.Max(t.To.Width, 420 * k), room.Width) - fixedW; if (max < 24 * k) return;
-                text = Text(title.Replace("\n", " ").Replace("\r", " "), 13 * k, Theme.Text.Dark, FontWeights.Medium, max); double tw = Math.Ceiling(text.Width), all = tw + fixedW;
+                var text = Text(title.Replace('\n', ' ').Replace('\r', ' '), 13 * k, Theme.Text.Dark, FontWeights.Medium, max); double tw = Math.Ceiling(text.Width), all = tw + fixedW;
                 double x0 = Math.Round(Math.Max(room.Left, Math.Min(room.Right - all, t.To.X + (t.To.Width - all) / 2)) - ox), y0 = Math.Round(top - oy);
                 dc.DrawRoundedRectangle(Pill, Edge, new Rect(x0 + 0.5, y0 + 0.5, Math.Round(all), h), h / 2, h / 2);
                 if (icon != null) dc.DrawImage(icon, new Rect(Math.Round(x0 + pad), Math.Round(y0 + (h - ico) / 2), ico, ico));

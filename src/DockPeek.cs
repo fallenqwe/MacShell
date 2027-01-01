@@ -107,7 +107,7 @@ namespace MacShell
         }
         static IntPtr Proc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x21) { handled = true; return new IntPtr(3); } return IntPtr.Zero; } // WM_MOUSEACTIVATE: MA_NOACTIVATE
 
-        internal static bool Pressed() { bool now = false; foreach (int b in new[] { 1, 2, 4 }) now |= (DockNative.GetAsyncKeyState(b) & 0x8000) != 0; return now; }
+        internal static bool Pressed() { return DockButtons.Held(); }
         // The window whose picture is under the mouse is shown at its place on the monitor.
         readonly WindowPeek peek = new WindowPeek(); internal WindowPeek Peek { get { return peek; } }
         public void Look(POINT p)
@@ -172,10 +172,11 @@ namespace MacShell
                 }
             }
             panel.Width = wide + 2 * Pad + 2; panel.Height = rows.Count * (tall + Gap) - Gap + 2 * Pad + 2;
-            double unit = k / source.CompositionTarget.TransformToDevice.M11; zoom.ScaleX = zoom.ScaleY = unit;
             int pxW = (int)Math.Round(panel.Width * k), pxH = (int)Math.Round(panel.Height * k), edge = (int)(8 * k);
             at.Left = Math.Max(mon.Bounds.Left + edge, Math.Min(mon.Bounds.Right - edge - pxW, cx - pxW / 2)); at.Top = bottom - pxH; at.Right = at.Left + pxW; at.Bottom = bottom;
-            Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, at.Left, at.Top, pxW, pxH, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW); panel.UpdateLayout();
+            Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, at.Left, at.Top, pxW, pxH, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            // WPF may have changed its DPI during the move to this monitor.
+            zoom.ScaleX = zoom.ScaleY = k / source.CompositionTarget.TransformToDevice.M11; panel.UpdateLayout();
             if (glass != null) glass.Shape(0, pxW, pxH, Radius * k); Native.SetWindowPos(plate.Handle, source.Handle, at.Left, at.Top, pxW, pxH, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
             foreach (var t in tiles) { Put(ref t.Thumb, t.At, k); Put(ref t.Thumb2, t.At2, k); }
         }
@@ -210,7 +211,7 @@ namespace MacShell
             if (t.Buttons != null) { var row = new StackPanel { Orientation = Orientation.Horizontal, Height = 26, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom }; foreach (var b in t.Buttons) row.Children.Add(Button(me, b, Math.Min(34, Math.Floor(pw / t.Buttons.Count)))); g.Children.Add(row); }
             var pair = t.Pair; if (pair != null) head.Children.Remove(shut);
             var v = t.View = new Border { Width = w, Height = h, Padding = new Thickness(Inner), CornerRadius = new CornerRadius(9), Background = Brushes.Transparent, Child = g }; AutomationProperties.SetName(v, name);
-            var text = t.Name; v.MouseEnter += delegate { v.Background = Theme.Hover; shut.Visibility = Visibility.Visible; text.Margin = new Thickness(23, 0, 24, 0); }; v.MouseLeave += delegate { v.Background = Brushes.Transparent; shut.Visibility = Visibility.Hidden; text.Margin = new Thickness(23, 0, 0, 0); };
+            var text = t.Name; v.MouseEnter += delegate { v.Background = Theme.Hover; if (pair != null) return; shut.Visibility = Visibility.Visible; text.Margin = new Thickness(23, 0, 24, 0); }; v.MouseLeave += delegate { v.Background = Brushes.Transparent; shut.Visibility = Visibility.Hidden; text.Margin = new Thickness(23, 0, 0, 0); };
             shut.MouseEnter += delegate { shut.Background = Theme.Pressed; }; shut.MouseLeave += delegate { shut.Background = Theme.Hover; };
             shut.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e) { e.Handled = true; choose(me, true); };
             v.MouseLeftButtonUp += delegate { if (pair == null) choose(me, false); else if (Both != null) Both(pair, me); }; v.MouseDown += delegate { v.Background = Theme.Pressed; };

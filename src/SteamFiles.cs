@@ -74,24 +74,28 @@ namespace MacShell
         // Workshop item -> the accounts Steam keeps it for, with spaces around each. An item that Steam says nothing about yet is absent.
         public static Dictionary<string, string> Owners(string steam, string apps, string app)
         {
-            var result = new Dictionary<string, string>(); var people = new HashSet<string>();
+            var result = new Dictionary<string, string>();
             string text = ShelfFiles.Text(Path.Combine(apps, "workshop", "appworkshop_" + app + ".acf"), 16777216);
             int from = (text ?? "").IndexOf("\"WorkshopItemDetails\"", StringComparison.OrdinalIgnoreCase);
-            if (from < 0) return result;
-            foreach (Match m in item.Matches(text, from))
+            if (from >= 0) foreach (Match m in item.Matches(text, from))
             {
                 string by = Field(m.Groups["body"].Value, "subscribedby"); uint id;
                 if (!uint.TryParse(by, out id) || id == 0) continue;
-                result[m.Groups["id"].Value] = " " + id + " "; people.Add(id.ToString());
+                result[m.Groups["id"].Value] = " " + id + " ";
             }
-            if (people.Count < 2) return result;
-            // Two may be subscribed to the same item. The details name only one of them.
-            foreach (var one in people)
-            foreach (Match m in field.Matches(ShelfFiles.Text(Path.Combine(steam ?? "", "userdata", one, "ugc", app + "_subscriptions.vdf"), 16777216) ?? ""))
+            // An account sharing every item with someone else need not appear in the manifest at all.
+            if (string.IsNullOrEmpty(steam)) return result;
+            foreach (var user in ShelfFiles.Dirs(Path.Combine(steam, "userdata")))
             {
-                string id = m.Groups["value"].Value, had;
-                if (string.Equals(m.Groups["key"].Value, "publishedfileid", StringComparison.OrdinalIgnoreCase) &&
-                    result.TryGetValue(id, out had) && !had.Contains(" " + one + " ")) result[id] = had + one + " ";
+                string one = Path.GetFileName(user); uint account;
+                if (!uint.TryParse(one, out account) || account == 0 || one != account.ToString()) continue;
+                foreach (Match m in field.Matches(ShelfFiles.Text(Path.Combine(user, "ugc", app + "_subscriptions.vdf"), 16777216) ?? ""))
+                {
+                    string id = m.Groups["value"].Value, had;
+                    if (!string.Equals(m.Groups["key"].Value, "publishedfileid", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!result.TryGetValue(id, out had)) had = " ";
+                    if (!had.Contains(" " + one + " ")) result[id] = had + one + " ";
+                }
             }
             return result;
         }

@@ -153,10 +153,14 @@ namespace MacShell
         [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
         public static void Paint(IntPtr h, Bitmap b, byte alpha)
         {
-            IntPtr dc = CreateCompatibleDC(IntPtr.Zero), bmp = b.GetHbitmap(Color.FromArgb(0)), old = SelectObject(dc, bmp);
-            var size = new SIZE { W = b.Width, H = b.Height }; var from = new POINT(); var mix = new BLEND { Alpha = alpha, Format = 1 };
-            UpdateLayeredWindow(h, IntPtr.Zero, IntPtr.Zero, ref size, dc, ref from, 0, ref mix, 2);
-            SelectObject(dc, old); DeleteObject(bmp); DeleteDC(dc);
+            IntPtr dc = CreateCompatibleDC(IntPtr.Zero), bmp = IntPtr.Zero, old = IntPtr.Zero; if (dc == IntPtr.Zero) return;
+            try
+            {
+                bmp = b.GetHbitmap(Color.FromArgb(0)); old = SelectObject(dc, bmp); if (old == IntPtr.Zero) return;
+                var size = new SIZE { W = b.Width, H = b.Height }; var from = new POINT(); var mix = new BLEND { Alpha = alpha, Format = 1 };
+                UpdateLayeredWindow(h, IntPtr.Zero, IntPtr.Zero, ref size, dc, ref from, 0, ref mix, 2);
+            }
+            finally { if (old != IntPtr.Zero) SelectObject(dc, old); if (bmp != IntPtr.Zero) DeleteObject(bmp); DeleteDC(dc); }
         }
     }
 }

@@ -44,7 +44,7 @@ namespace MacShell
             if (fields.Count == 1)
             {
                 string id = fields[0].GetAttribute("id"); a.Reply = a.Buttons.FirstOrDefault(b => b.Input == id && b.Kind != "protocol");
-                if (a.Reply == null) { var l = a.Buttons.Where(b => !b.More && b.Kind != "protocol").ToList(); if (l.Count == 1) a.Reply = l[0]; } // with two of them nobody knows which one sends
+                if (a.Reply == null) { var l = a.Buttons.Where(b => !b.More && b.Kind != "protocol").ToList(); if (l.Count == 1 && l[0].Input.Length == 0) a.Reply = l[0]; } // with two of them nobody knows which one sends
                 if (a.Reply != null) { a.Field = id; a.Hint = fields[0].GetAttribute("placeHolderContent").Trim(); a.Buttons.Remove(a.Reply); }
             }
             a.Buttons.RemoveAll(b => b.Text.Length == 0 || fields.Any(f => f.GetAttribute("id") == b.Input)); return a;
@@ -263,25 +263,35 @@ namespace MacShell
         public void Failed(string why) { Busy(false); bad.Text = why; bad.Visibility = Visibility.Visible; }
         public void Begin() { Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate { Box.Focus(); Keyboard.Focus(Box); })); }
 
-        internal static int Patience = 5000; internal static readonly Dictionary<uint, string> Drafts = new Dictionary<uint, string>(); // what was typed when the panel closed
+        internal static int Patience = 5000;
+        // As in NotesSystem.Read, a reused number with a different creation time is another message.
+        internal static readonly Dictionary<Tuple<uint, DateTime>, string> Drafts = new Dictionary<Tuple<uint, DateTime>, string>();
+        internal static void Tidy(NotesAnswer answer)
+        {
+            if (!answer.Allowed || Drafts.Count == 0) return;
+            foreach (var key in Drafts.Keys.Where(k => !answer.List.Any(n => n.Id == k.Item1 && n.Time == k.Item2)).ToList()) Drafts.Remove(key);
+        }
         static readonly HashSet<uint> under = new HashSet<uint>(); public static bool Under(Note n) { return under.Contains(n.Id); } // on its way: not a second time
         internal static event Action<uint> DeliveryChanged;
         // On the UI thread. here: the field is still there. As long as the program does not answer, nothing can be sent again.
         public async void Deliver(Note n, string text, Func<bool> here, Action sent)
         {
             if (!under.Add(n.Id)) { Busy(false); return; }
-            Drafts.Remove(n.Id); DeliveryChanged?.Invoke(n.Id);
+            Drafts.Remove(n.Record); DeliveryChanged?.Invoke(n.Id);
             var sys = NotesModule.Source; var t = Task.Run(delegate { try { return sys.Act(n, n.Acts.Reply, text); } catch (Exception e) { NotesSystem.Fail("reply", e); return false; } });
             if (await Task.WhenAny(t, Task.Delay(Patience)) != t && here()) { bad.Text = "Программа пока не отвечает, жду."; bad.Visibility = Visibility.Visible; }
             bool ok = await t; under.Remove(n.Id);
-            if (ok) { if (here()) sent(); else Away(sys, n); } else if (here()) Failed("Не отправилось. Откройте программу и ответьте в ней."); else { Drafts[n.Id] = text; Lost(n); }
+            if (ok) { if (here()) sent(); else Away(sys, n); } else if (here()) Failed("Не отправилось. Откройте программу и ответьте в ней."); else { Drafts[n.Record] = text; Lost(n); }
             if (!ok) DeliveryChanged?.Invoke(n.Id); // a reopened list can still show "sending" even though Windows has the very same records
         }
         public static void Away(NotesSystem sys, Note n) { Task.Run(delegate { try { sys.Remove(new List<uint> { n.Id }); } catch (Exception e) { NotesSystem.Fail("remove", e); } }); }
         // The field has gone meanwhile, but the text must not get lost without a word.
-        static BannerWindow card; internal static Action<Note> Lost = delegate (Note n)
+        static BannerWindow card;
+        internal static void CloseCard() { var c = card; card = null; if (c != null) c.Dispose(); }
+        internal static Action<Note> Lost = delegate (Note n)
         {
-            try { if (card != null && card.Light != Theme.Light) { card.Dispose(); card = null; } if (card == null) card = new BannerWindow(null); card.Show(new Toast { Key = "", View = "", Sender = "MacShell", Title = "Ответ не отправлен", Body = "Текст сохранён: нажмите «Ответить…» в центре уведомлений.", Stay = 9000, Click = delegate { NotesModule.Toggle(); } }); } catch (Exception e) { NotesSystem.Fail("reply lost", e); }
+            if (!NotesModule.Running) return;
+            try { if (card != null && card.Light != Theme.Light) CloseCard(); if (card == null) card = new BannerWindow(null); card.Show(new Toast { Key = "", View = "", Sender = "MacShell", Title = "Ответ не отправлен", Body = "Текст сохранён: нажмите «Ответить…» в центре уведомлений.", Stay = 9000, Click = delegate { NotesModule.Toggle(); } }); } catch (Exception e) { NotesSystem.Fail("reply lost", e); }
         };
     }
 }

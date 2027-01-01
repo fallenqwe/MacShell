@@ -58,7 +58,7 @@ namespace MacShell
                 Post(s, true, mine);
             });
         }
-        void Post(Seen s, bool end, int mine) { ui.BeginInvoke(new Action(delegate { if (mine != turn) return; if (end) reading = false; if (s != null) last = s; if (!closed && !switching) Show(s ?? last ?? new Seen(), false); })); }
+        void Post(Seen s, bool end, int mine) { ui.BeginInvoke(new Action(delegate { if (closed || mine != turn) return; if (end) reading = false; if (s != null) last = s; if (!switching) Show(s ?? last ?? new Seen(), false); })); }
         static Seen Look(bool scan)
         {
             var s = new Seen(); foreach (var r in CcSystem.Wait(Radio.GetRadiosAsync())) if (r.Kind == RadioKind.WiFi) s.On = s.On == true || r.State == RadioState.On;

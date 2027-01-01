@@ -21,6 +21,27 @@ using System.Windows.Threading;
 
 namespace MacShell
 {
+    // GetAsyncKeyState clears the low bit even when checking only for a held button.
+    // Each Dock, Launchpad and menu on the UI thread must see short clicks once.
+    struct DockButtons
+    {
+        static int serial;
+        int seen; bool down;
+        static int Read(int key) { return DockNative.GetAsyncKeyState(key) & 0x8001; }
+        public static bool Held() { return Record(Read(1) | Read(2) | Read(4)); }
+        internal static bool Record(int state)
+        {
+            if ((state & 1) != 0) serial++;
+            return (state & 0x8000) != 0;
+        }
+        public bool Poll(bool newOnly = false) { return Since(Held(), newOnly); }
+        internal bool Since(bool held, bool newOnly = false)
+        {
+            bool hit = seen != serial || held && (!newOnly || !down);
+            seen = serial; down = held; return hit;
+        }
+    }
+
     public partial class DockModule : IModule
     {
         // Sizes in dock units (1 unit = 1 px at 100 % scale).
@@ -100,10 +121,12 @@ namespace MacShell
         // The room at the screen edge has changed.
         public static void Replace() { current?.SyncScreens(); }
         // The menu of the Windows key brings the Dock along on its monitor: out of hiding, and over a full-screen program.
-        public static void Call(MonitorInfo m)
+        public static DockModule Call(MonitorInfo m, IntPtr game = default(IntPtr))
         {
-            var d = OnScreen(m); if (d == null) return;
+            var d = OnScreen(m); if (d == null) return null;
+            d.stay = game == IntPtr.Zero ? null : new Lingering(game); d.flyout = false;
             d.called = true; d.peek = false; d.Cover(false); d.callTimer.Stop(); d.SetVisible(true); if (d.hide) d.Show(true);
+            return d;
         }
         // The Dock without the menu, over a full-screen program that stays in front. The same key sends it away, and so does a press anywhere else.
         bool peek; IntPtr below; Veil veil;
@@ -112,17 +135,18 @@ namespace MacShell
             var d = OnScreen(m); if (d == null) return false;
             if (d.peek) { d.Unpeek(false); return true; }
             d.below = Native.GetForegroundWindow();
-            Call(m); d.peek = true; Pressing(); d.callTimer.Start();
+            Call(m); d.peek = true; d.Pressing(); d.callTimer.Start();
             try { d.Cover(true); }
             catch (Exception e) { d.Unpeek(false); Log.Error("game pointer", e); return false; }
             return true;
         }
-        static bool Pressing() { bool any = false; foreach (int k in new[] { 1, 2, 4 }) any |= (DockNative.GetAsyncKeyState(k) & 0x8001) != 0; return any; } // also a short one since the last look
-        void Unpeek(bool allowClick = true)
+        DockButtons buttons;
+        bool Pressing() { return buttons.Poll(); }
+        void Unpeek(bool allowClick)
         {
             peek = false; below = IntPtr.Zero; Cover(false);
             if (allowClick) LeaveCalled();
-            else { calledFrom = false; Uncall(); }
+            else EndCall();
         }
         // The arrow over the game while its Dock is out (Veil.cs).
         void Cover(bool on)
@@ -139,7 +163,7 @@ namespace MacShell
             Native.GetWindowThreadProcessId(front, out pid);
             if (peek && front != below && pid == GapsNative.GetCurrentProcessId() && !IslandWindow.BackToGame() &&
                 Native.IsWindowVisible(below) && !Native.IsIconic(below)) { Shell.Claim(); Native.SetForegroundWindow(below); }
-            if (peek) Unpeek(); else Cover(false);
+            if (peek) Unpeek(false); else Cover(false);
         }
         internal static bool Stays(bool pressed, bool near, bool same, bool ours) { return ours || same && (!pressed || near); }
         void Peeking()
@@ -147,7 +171,8 @@ namespace MacShell
             if (!Native.IsWindowVisible(below) || Native.IsIconic(below) || !Shell.IsFullscreen(mon))
             { Unpeek(false); return; }
             POINT p; Native.GetCursorPos(out p); IntPtr f = Native.GetForegroundWindow(); uint pid; Native.GetWindowThreadProcessId(f, out pid);
-            if (!Stays(Pressing(), Near(p) || IslandWindow.Holds(mon, p), f == below || f == IntPtr.Zero, pid == GapsNative.GetCurrentProcessId())) Unpeek();
+            if (!Stays(Pressing(), Near(p) || Island.Captured(this) || IslandWindow.Holds(mon, p), f == below || f == IntPtr.Zero, pid == GapsNative.GetCurrentProcessId()))
+                Unpeek(menu != null || Island.Busy(this)); // only a menu still needs to receive the release
         }
         // Where this Dock is now, for the islands beside it (Widgets.cs). Pixels; Down: how far it has slid out of sight; RestLeft, RestRight: not magnified.
         public class Place_ { public bool Visible; public double Left, Right, RestLeft, RestRight, Down, Unit = 1; public int Bottom; public MonitorInfo Monitor; }
@@ -250,7 +275,7 @@ namespace MacShell
 
         public void Stop()
         {
-            if (stopped) return; stopped = true; if (current == this) current = null; Look(false);
+            if (stopped) return; stopped = true; Interlocked.Increment(ref orders); if (current == this) current = null; Look(false);
             foreach (var d in mirrors) d.Stop();
             mirrors.Clear();
             Try(delegate { if (Moved != null) Moved(); }); // the islands beside it go too
@@ -258,7 +283,7 @@ namespace MacShell
             Shell.WindowsChanged -= QueueScan; Shell.ForegroundChanged -= OnForeground; Shell.DisplaysChanged -= SyncScreens;
             Shell.ExplorerRestarted -= OnExplorer; Shell.FullscreenChanged -= OnFullscreen;
             Features.Changed -= OnFeatures;
-            foreach (var t in new[] { scanTimer, binTimer, hoverTimer, placeTimer, noticeTimer, iconTimer, callTimer }) if (t != null) t.Stop();
+            foreach (var t in new[] { scanTimer, binTimer, hoverTimer, placeTimer, noticeTimer, iconTimer, callTimer, carryTimer, progressTimer, walkTimer }) if (t != null) t.Stop();
             Rest();
             // Each step on its own: a failure must not leave a window or reserved space behind.
             Try(delegate { if (shelf != null) { shelf.Dispose(); shelf = null; } });
@@ -320,7 +345,7 @@ namespace MacShell
                 int side = (int)(48 * mon.Scale); bool at = !Taskbar.Peeking && p.Y >= bottom - 1 && p.Y < bottom && p.X >= mon.Bounds.Left + side && p.X < mon.Bounds.Right - side; // the corners have their own meaning
                 edge = at ? edge + 1 : 0; if (edge >= 2 || Kept()) Show(true); return;
             }
-            if (Near(p) || Kept() || IslandWindow.Holds(mon, p)) leftAt = now; else if (unchecked(now - leftAt) > 400) Show(false);
+            if (Near(p) || Kept() || Island.Captured(this) || IslandWindow.Holds(mon, p)) leftAt = now; else if (unchecked(now - leftAt) > 400) Show(false);
         }
         bool Near(POINT p)
         {
@@ -328,14 +353,87 @@ namespace MacShell
             RECT r; Native.GetWindowRect(hwnd, out r); double c = r.Left + winW / 2 * unitPx, pad = 24 * mon.Scale;
             return p.X >= c + Map(panelL) * unitPx - pad && p.X < c + Map(panelR) * unitPx + pad && p.Y < mon.Bounds.Bottom && p.Y >= r.Bottom - (Margin + PanelH + (over ? 30 : 6)) * unitPx;
         }
+        // The Launchpad goes at the first press on an island, and the game is in front again. The Dock stays while the mouse is on it: one presses
+        // "next" more than once. A press anywhere else ends that at once, and so does a mouse left lying there.
+        internal sealed class Lingering
+        {
+            internal const int Off = 1500, Idle = 8000;
+            internal readonly IntPtr Game;
+            int seen, touched;
+            public bool Started { get; private set; }
+            public bool Ended { get; private set; }
+            public Lingering(IntPtr game) { Game = game; }
+            public void Press(int now) { Started = true; seen = touched = now; }
+            public void LeaveLaunchpad(int now) { if (Started && !Ended) seen = touched = now; }
+            public void End() { Ended = true; }
+            public bool Keep(int now, bool near, bool pressed, bool moved, bool captured)
+            {
+                if (!Started || Ended) return false;
+                if (captured || near) { seen = now; if (captured || pressed || moved) touched = now; }
+                if (pressed && !near && !captured || unchecked(now - seen) >= Off || unchecked(now - touched) >= Idle) End();
+                return !Ended;
+            }
+        }
+        Lingering stay; POINT stayAt; bool flyout;
+        internal void IslandPressed()
+        {
+            if (stay == null || stay.Ended || flyout) return;
+            stay.Press(Environment.TickCount); Native.GetCursorPos(out stayAt); Pressing();
+        }
+        // Record the hand-off even when a window opens and closes between two timer ticks.
+        internal static void WindowOpened(MonitorInfo m)
+        {
+            var d = OnScreen(m); if (d == null || !d.peek && d.stay == null) return;
+            d.flyout = true; d.Pressing();
+        }
+        bool OverGame { get { return !stopped && (peek || flyout || stay?.Started == true); } }
+        internal static bool ReturnToGame()
+        {
+            var root = current; if (root == null || root.stopped) return false;
+            var d = root.OverGame ? root : root.mirrors.FirstOrDefault(q => q.OverGame);
+            if (d == null) return false;
+            IslandWindow.BackToGame();
+            if (d.peek) d.Unpeek(false); else d.EndCall();
+            return true;
+        }
+        bool Lingers()
+        {
+            if (stay.Ended) return false;
+            POINT p; Native.GetCursorPos(out p); bool moved = p.X != stayAt.X || p.Y != stayAt.Y; stayAt = p;
+            bool hit = Pressing(), near = Near(p);
+            if (hit && near && DockNative.WindowFromPoint(p) == stay.Game) near = false; // gaps count for hover only
+            return stay.Keep(Environment.TickCount, near, hit, moved, Island.Captured(this));
+        }
         // The menu has closed. When that was a click on the Dock, the click still has to arrive.
         void Uncall()
         {
             if (stopped || !called) { callTimer.Stop(); return; }
-            if (peek) { Peeking(); return; } if (walk != null) return;
-            bool click = calledFrom && (unchecked(Environment.TickCount - calledAt) < 700 || new[] { 1, 2, 4 }.Any(k => (DockNative.GetAsyncKeyState(k) & 0x8000) != 0));
-            if (click || Tiled || shelf?.Using == true || Island.Busy(this) || Island.Used(this) || dragging || sizing || menu != null || notice != null) return;
-            callTimer.Stop(); called = false; SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends
+            if (walk != null) return;
+            if (flyout)
+            {
+                // Using covers the brief return to the game while Front is retrying.
+                POINT p;
+                bool gameClick = stay != null && buttons.Poll(newOnly: true) && !Island.Captured(this) &&
+                    Native.GetCursorPos(out p) && DockNative.WindowFromPoint(p) == stay.Game;
+                if (!gameClick && (shelf?.Using == true || Island.UsingWindow(this))) return;
+                shelf?.Close();
+                if (peek) Unpeek(false); else EndCall();
+                return;
+            }
+            if (peek) { Peeking(); return; }
+            if (shelf?.Using == true || Island.UsingWindow(this)) return;
+            if (stay?.Started == true)
+            {
+                if (Lingers()) return;
+            }
+            else if (Island.Recent(this) || calledFrom && (unchecked(Environment.TickCount - calledAt) < 700 || DockButtons.Held())) return;
+            if (Tiled || Island.Busy(this) || dragging || sizing || menu != null || notice != null) return;
+            EndCall();
+        }
+        void EndCall()
+        {
+            callTimer.Stop(); called = calledFrom = flyout = false; stay = null;
+            SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends
         }
         bool Kept() { return walk != null || called || Tiled || Island.Busy(this) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
 
@@ -417,6 +515,7 @@ namespace MacShell
         {
             if (stopped) return;
             if (peek && !Shell.IsFullscreen(mon)) Unpeek(false);
+            if (stay != null && !Shell.IsFullscreen(mon)) stay.End();
             SetVisible(!Covered());
         }
         bool Covered() { return !called && Shell.IsFullscreen(mon); }
@@ -471,7 +570,9 @@ namespace MacShell
         }
         void OnForeground()
         {
-            if (stopped) return; SetVisible(!Covered()); IntPtr front = Native.GetAncestor(Shell.Foreground, 3);
+            if (stopped) return;
+            if (stay != null && Shell.Behind != stay.Game) stay.End();
+            SetVisible(!Covered()); IntPtr front = Native.GetAncestor(Shell.Foreground, 3);
             foreach (var i in apps)
             {
                 int n = i.Wins.FindIndex(x => x.Handle == Shell.Foreground);
@@ -536,6 +637,8 @@ namespace MacShell
                 if (i.Bounce >= 0 && i.All > i.BounceWins) i.FinishJump(clock.Elapsed.TotalSeconds);
             }
             if (each) changed |= Spread(before);
+            // Another window under the same icon changes its dots and may carry its own progress or badge.
+            if (!changed && apps.Any(i => WindowsChanged(before[i], i.Wins, each && (i == hovered || i == walk || i == dropOn)))) Kick();
             if (apps.RemoveAll(i => i.Pin == null && i.Wins.Count == 0) > 0) changed = true;
             foreach (var i in apps) if (!i.IconAsked) AskIcon(i);
             IntPtr front = Native.GetAncestor(Native.GetForegroundWindow(), 3); // GA_ROOTOWNER: a dialog counts as its app
@@ -550,6 +653,12 @@ namespace MacShell
             RefreshTiles(); foreach (var d in mirrors) d.RefreshTiles();
         }
 
+        static bool WindowsChanged(List<DockWin> was, List<DockWin> now, bool title)
+        {
+            if (was.Count != now.Count) return true;
+            for (int n = 0; n < now.Count; n++) if (was[n].Handle != now[n].Handle || (title && was[n].Title != now[n].Title)) return true;
+            return false;
+        }
         // An icon for each window, as in the taskbar of Windows when it does not combine them. The first icon of an app keeps the pin, the others stand behind it.
         bool Spread(Dictionary<Item, List<DockWin>> before)
         {
@@ -612,11 +721,12 @@ namespace MacShell
             var names = new List<string>(); var pin = First(i).Pin;
             if (pin != null && pin.Launch != null) names.Add(pin.LaunchPath);
             if (i.Aumid != null && (i.Aumid.Contains("!") || i.Aumid.Contains("_crx_"))) names.Add("shell:AppsFolder\\" + i.Aumid);
-            string own = pin != null ? pin.Icon : i.Icon; if (own != null && File.Exists(own)) names.Insert(0, own);
+            string own = pin != null ? pin.Icon : i.Icon;
             if (i.Exe != null) names.Add(i.Exe);
             IntPtr h = i.Wins.Count > 0 ? i.Wins[0].Handle : IntPtr.Zero;
             worker.Post(delegate
             {
+                if (own != null && File.Exists(own)) names.Insert(0, own);
                 var b = DockIcons.App(names, h, rest, big);
                 Post(delegate { i.Rest = b[0]; i.Big = b[1]; Kick(); });
             });
@@ -1050,7 +1160,7 @@ namespace MacShell
                     if (OnTop(h) || OnTop(above)) { if (!OnTop(h)) above = h; continue; }
                     Native.SetWindowPos(h, above, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE); above = h;
                 }
-                if (done != null) try { done(); } catch (Exception e) { Log.Error("dock order", e); }
+                if (done != null && Volatile.Read(ref orders) == me) try { done(); } catch (Exception e) { Log.Error("dock order", e); }
             }) { IsBackground = true, Name = "Order" }; t.Start();
         }
         readonly Dictionary<IntPtr, int> hiddenWins = new Dictionary<IntPtr, int>(); // and when
@@ -1260,7 +1370,7 @@ namespace MacShell
             public Entry(string text, Action a) { Text = text; Do = a; }
         }
         readonly Window w; readonly IntPtr h; readonly DispatcherTimer poll; readonly Action closed; bool done;
-        static readonly int[] Keys = { 1, 2, 4, 0x1B };
+        DockButtons buttons;
         readonly List<KeyValuePair<Action<bool>, Action>> rows = new List<KeyValuePair<Action<bool>, Action>>(); int row_ = -1; // for the arrow keys (DockExtras.cs)
         public void Move(int step) { if (rows.Count == 0) return; if (row_ >= 0) rows[row_].Key(false); row_ = row_ < 0 ? step > 0 ? 0 : rows.Count - 1 : (row_ + step + rows.Count) % rows.Count; rows[row_].Key(true); }
         public void Run() { if (row_ < 0) return; var a = rows[row_].Value; Dismiss(); a(); }
@@ -1309,14 +1419,13 @@ namespace MacShell
             int left = Math.Max(mon.Bounds.Left, Math.Min(mon.Bounds.Right - pw, cx - pw / 2));
             Native.SetWindowPos(h, Native.HWND_TOPMOST, left, below ? Math.Min(bottom - pad, mon.Bounds.Bottom - ph + pad) : bottom - ph + pad, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
             w.Show();
-            foreach (int key in Keys) DockNative.GetAsyncKeyState(key); // forget earlier presses
+            buttons.Poll(); DockNative.GetAsyncKeyState(0x1B); // forget earlier presses
             Shell.ForegroundChanged += Dismiss;
             poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) }; poll.Tick += delegate { Poll(); }; poll.Start();
         }
         void Poll()
         {
-            bool hit = false; foreach (int key in Keys) if (DockNative.GetAsyncKeyState(key) != 0) hit |= key == 0x1B || !Inside();
-            if (hit) Dismiss();
+            if (DockNative.GetAsyncKeyState(0x1B) != 0 || buttons.Poll() && !Inside()) Dismiss();
         }
         bool Inside() { POINT p; RECT r; Native.GetCursorPos(out p); Native.GetWindowRect(h, out r); return p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom && DockNative.WindowFromPoint(p) == h; }
         public void Dismiss()
@@ -1528,6 +1637,18 @@ namespace MacShell
     // ==================================================================== icons
     static class DockIcons
     {
+        // Window handles and process IDs are short-lived keys. Drop both the picture and its request.
+        internal static void Retain(Dictionary<string, BitmapSource> icons, HashSet<string> asked, IEnumerable<string> keys)
+        {
+            if (asked.Count == 0) return;
+            var keep = new HashSet<string>(keys);
+            asked.RemoveWhere(k => { if (keep.Contains(k)) return false; icons.Remove(k); return true; });
+        }
+        // Each request builds its own key. A reopened window can have an equal one.
+        internal static bool Current(HashSet<string> asked, string key)
+        {
+            string request; return asked.TryGetValue(key, out request) && ReferenceEquals(request, key);
+        }
         public static BitmapSource[] App(List<string> names, IntPtr window, int rest, int big)
         {
             BitmapSource b = null;
@@ -1568,9 +1689,10 @@ namespace MacShell
         static BitmapSource[] Pair(BitmapSource b, int rest, int big, bool asIs = false)
         {
             Int32Rect r = Content(b); if (r.Width == 0) return new BitmapSource[2];
-            BitmapSource c = new CroppedBitmap(b, r); if (asIs || !Features.Active("icons")) return new[] { Scale(c, rest), Scale(c, big) };
+            BitmapSource c = new CroppedBitmap(b, r), small;
+            if (asIs || !Features.Active("icons")) { small = Scale(c, rest); return new[] { small, big == rest ? small : Scale(c, big) }; }
             var look = Look(c); if (look == Form.Round) { var f = Spread(c); if (f != null) { c = f; look = Form.Square; } else look = Pale(c) ? Form.FreeOnDark : look; }
-            return new[] { Tile(c, look, rest), Tile(c, look, big) };
+            small = Tile(c, look, rest); return new[] { small, big == rest ? small : Tile(c, look, big) };
         }
 
         // ---------------------------------------------------------------- Mac shape
@@ -1812,7 +1934,9 @@ namespace MacShell
         {
             if (e.File != null) { OpenFiles(p, runningExe, new[] { e.File }); return; }
             if (e.Path != null) { Native.Open(e.Path, e.Args, e.Dir != null && Directory.Exists(e.Dir) ? e.Dir : null); return; }
-            uint pid; Marshal.ThrowExceptionForHR(((DockNative.IApplicationActivationManager)new DockNative.ApplicationActivationManager()).ActivateApplication(p.Aumid, e.Args, 0, out pid));
+            var m = (DockNative.IApplicationActivationManager)new DockNative.ApplicationActivationManager(); uint pid;
+            try { Marshal.ThrowExceptionForHR(m.ActivateApplication(p.Aumid, e.Args, 0, out pid)); }
+            finally { Marshal.ReleaseComObject(m); }
         }
         public static void OpenFiles(DockPin p, string runningExe, string[] files)
         {
@@ -1820,15 +1944,20 @@ namespace MacShell
             if (p.Aumid != null && p.Aumid.Contains("!"))
             {
                 var m = (DockNative.IApplicationActivationManager)new DockNative.ApplicationActivationManager(); uint pid;
-                foreach (string f in files)
+                try
                 {
-                    Guid ii = typeof(DockNative.IShellItem).GUID, ia = new Guid("b63ea76d-1f85-456f-a19c-48159efa858b"); DockNative.IShellItem item; IntPtr arr;
-                    Marshal.ThrowExceptionForHR(DockNative.SHCreateItemFromParsingName(f, IntPtr.Zero, ref ii, out item));
-                    Marshal.ThrowExceptionForHR(DockNative.SHCreateShellItemArrayFromShellItem(item, ref ia, out arr));
-                    int hr; try { hr = m.ActivateForFile(p.Aumid, arr, null, out pid); } finally { Marshal.Release(arr); }
-                    // The app has not registered this file type: pass the path as an argument instead.
-                    if (hr != 0) Marshal.ThrowExceptionForHR(m.ActivateApplication(p.Aumid, "\"" + f + "\"", 0, out pid));
+                    foreach (string f in files)
+                    {
+                        Guid ii = typeof(DockNative.IShellItem).GUID, ia = new Guid("b63ea76d-1f85-456f-a19c-48159efa858b"); DockNative.IShellItem item; IntPtr arr;
+                        Marshal.ThrowExceptionForHR(DockNative.SHCreateItemFromParsingName(f, IntPtr.Zero, ref ii, out item));
+                        try { Marshal.ThrowExceptionForHR(DockNative.SHCreateShellItemArrayFromShellItem(item, ref ia, out arr)); }
+                        finally { Marshal.ReleaseComObject(item); }
+                        int hr; try { hr = m.ActivateForFile(p.Aumid, arr, null, out pid); } finally { Marshal.Release(arr); }
+                        // The app has not registered this file type: pass the path as an argument instead.
+                        if (hr != 0) Marshal.ThrowExceptionForHR(m.ActivateApplication(p.Aumid, "\"" + f + "\"", 0, out pid));
+                    }
                 }
+                finally { Marshal.ReleaseComObject(m); }
                 return;
             }
             string exe = runningExe ?? p.Target; if (exe == null) throw new FileNotFoundException("no program for " + p.Name);
@@ -1840,7 +1969,7 @@ namespace MacShell
         // Looks for a first item only, so a large bin costs nothing.
         public static bool BinHasFiles()
         {
-            string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+            string sid; using (var me = System.Security.Principal.WindowsIdentity.GetCurrent()) sid = me.User.Value;
             foreach (var d in DriveInfo.GetDrives())
             {
                 try
@@ -1868,18 +1997,25 @@ namespace MacShell
                 if (string.IsNullOrEmpty(root) || root.StartsWith("\\\\") || new DriveInfo(root).DriveType != DriveType.Fixed || string.Equals(root, f, StringComparison.OrdinalIgnoreCase)) return No;
             }
             var op = (DockNative.IFileOperation)new DockNative.FileOperation(); var sink = new RecycleSink(); uint cookie;
-            Marshal.ThrowExceptionForHR(op.Advise(sink, out cookie));
-            // ALLOWUNDO, NOCONFIRMATION, WANTNUKEWARNING, RECYCLEONDELETE, ADDUNDORECORD
-            Marshal.ThrowExceptionForHR(op.SetOperationFlags(0x40 | 0x10 | 0x4000 | 0x00080000 | 0x20000000));
-            foreach (string f in files)
+            try
             {
-                Guid iid = typeof(DockNative.IShellItem).GUID; DockNative.IShellItem i;
-                Marshal.ThrowExceptionForHR(DockNative.SHCreateItemFromParsingName(f, IntPtr.Zero, ref iid, out i));
-                Marshal.ThrowExceptionForHR(op.DeleteItem(i, null));
+                Marshal.ThrowExceptionForHR(op.Advise(sink, out cookie));
+                try
+                {
+                    // ALLOWUNDO, NOCONFIRMATION, WANTNUKEWARNING, RECYCLEONDELETE, ADDUNDORECORD
+                    Marshal.ThrowExceptionForHR(op.SetOperationFlags(0x40 | 0x10 | 0x4000 | 0x00080000 | 0x20000000));
+                    foreach (string f in files)
+                    {
+                        Guid iid = typeof(DockNative.IShellItem).GUID; DockNative.IShellItem i;
+                        Marshal.ThrowExceptionForHR(DockNative.SHCreateItemFromParsingName(f, IntPtr.Zero, ref iid, out i));
+                        try { Marshal.ThrowExceptionForHR(op.DeleteItem(i, null)); } finally { Marshal.ReleaseComObject(i); }
+                    }
+                    int hr = op.PerformOperations(); if (sink.Refused) return No;
+                    Marshal.ThrowExceptionForHR(hr); return null;
+                }
+                finally { op.Unadvise(cookie); }
             }
-            int hr = op.PerformOperations(); op.Unadvise(cookie);
-            if (sink.Refused) return No;
-            Marshal.ThrowExceptionForHR(hr); return null;
+            finally { Marshal.ReleaseComObject(op); }
         }
         [ClassInterface(ClassInterfaceType.None)]
         class RecycleSink : DockNative.IFileOperationProgressSink

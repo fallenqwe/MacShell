@@ -123,9 +123,10 @@ namespace MacShell
             if (Native.DwmGetWindowAttribute(h, 14, out cloak, 4) != 0) cloak = 0; return true;
         }
         // Round corners on the windows that Windows leaves square: maximised ones and those side by side. None on the monitor of a full-screen program.
-        void Round()
+        void Round() { if (!stopped) RoundOn(MonitorInfo.All()); }
+        void RoundOn(List<MonitorInfo> screens)
         {
-            if (stopped) return; var open = MonitorInfo.All().Where(m => !Shell.IsFullscreen(m)).ToList(); var all = new List<Corners.Win>(); uint me = GapsNative.GetCurrentProcessId();
+            var open = screens.Where(m => !Shell.IsFullscreen(m)).ToList(); var all = new List<Corners.Win>(); uint me = GapsNative.GetCurrentProcessId();
             Native.EnumWindows(delegate (IntPtr h, IntPtr l)
             {
                 if (!Native.IsWindowVisible(h) || Native.IsIconic(h)) return true; long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64(); if ((ex & 0x20) != 0 || (ex & 0x8040080) == 0x8000080) return true; // the mouse goes through it, or a tool window that is never active: a picture over the screen, as NVIDIA's empty overlay, not a window
@@ -146,9 +147,10 @@ namespace MacShell
         // The active window being maximised: only its own thread is listened to, and nothing while a full-screen program is in front.
         void Watch()
         {
-            if (stopped) return; IntPtr h = Native.GetForegroundWindow(); Round(); if (h == watched && hook != IntPtr.Zero) return; Unhook();
+            if (stopped) return; IntPtr h = Native.GetForegroundWindow(); var screens = MonitorInfo.All(); RoundOn(screens);
+            IntPtr mon = Native.MonitorFromWindow(h, 2); if (screens.Any(m => m.Handle == mon && Shell.IsFullscreen(m))) { Unhook(); return; }
+            if (h == watched && hook != IntPtr.Zero) return; Unhook();
             uint pid, tid = Native.GetWindowThreadProcessId(h, out pid); if (h == IntPtr.Zero || tid == 0 || pid == GapsNative.GetCurrentProcessId()) return;
-            IntPtr mon = Native.MonitorFromWindow(h, 2); if (MonitorInfo.All().Any(m => m.Handle == mon && Shell.IsFullscreen(m))) return;
             watched = h; hook = Native.SetWinEventHook(0x800B, 0x800B, IntPtr.Zero, proc, pid, tid, 0); tries.Remove(h); One();
         }
         void Unhook() { if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook); hook = watched = IntPtr.Zero; }

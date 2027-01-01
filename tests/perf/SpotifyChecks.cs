@@ -234,6 +234,11 @@ namespace MacShell
                 browser.Error("Spotify не отвечает"); browser.Ready();
                 Check(commands.Count == beforeSearch + 2, "entered query survived a failed navigation");
                 Check(browser.Search.Text == "город" && browser.Page == main, "lost previous list after failed navigation");
+                browser.Loading(SpotifyAction.MoreSaved, null);
+                browser.Search.Text = "выходные"; Pump(120);
+                browser.Error("Spotify не отвечает"); browser.Ready(); Pump(120); Layout(root, 394, 552);
+                Check(Children<Button>(root).Any(b => AutomationProperties.GetName(b).StartsWith("Открыть Тихие выходные")) &&
+                    !Children<Button>(root).Any(b => AutomationProperties.GetName(b).StartsWith("Открыть Вечерний город")), "lost filter after failed pagination");
                 browser.Reset(); browser.Music(null); browser.Loading(SpotifyAction.Read, null);
                 browser.Error("Spotify не отдал список. Откройте клиент один раз и снова сверните его."); browser.Ready();
                 paint("empty", 326, 380);

@@ -48,6 +48,7 @@ namespace MacShell
         // The Windows key. With "winDock" the Dock comes alone over a full-screen program, which keeps the focus: a game that loses it leaves full screen.
         void Pressed()
         {
+            if (!IsOpen && DockModule.ReturnToGame()) return;
             var m = IsOpen || !Features.Active("winDock") ? null : InFront();
             if (m != null && (IslandWindow.BackToGame() || DockModule.Peek(m))) return;
             Request();
@@ -153,11 +154,18 @@ namespace MacShell
         {
             this.changed = changed;
             try { source = (IVisibility)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("7E5FE3D9-985F-4908-91F9-EE19F9FD1514"))); int e = source.Advise(this, out cookie); if (e != 0 && !told) { told = true; Log.Write("start menu: no word of Start, " + e.ToString("X")); } }
-            catch (Exception e) { if (!told) Log.Error("start menu", e); told = true; source = null; }
+            catch (Exception e) { if (!told) Log.Error("start menu", e); told = true; Dispose(); }
         }
         int IEvents.AppVisibilityOnMonitorChanged(IntPtr monitor, int before, int now) { return 0; }
         int IEvents.LauncherVisibilityChange(int visible) { ui.BeginInvoke(DispatcherPriority.Send, new Action(delegate { if (!done) changed(visible != 0); })); return 0; }
-        public void Dispose() { if (done) return; done = true; if (source != null) try { if (cookie != 0) source.Unadvise(cookie); Marshal.ReleaseComObject(source); } catch (Exception e) { Log.Error("start menu stop", e); } source = null; }
+        public void Dispose()
+        {
+            if (done) return; done = true;
+            if (source == null) return;
+            try { if (cookie != 0) source.Unadvise(cookie); }
+            catch (Exception e) { Log.Error("start menu stop", e); }
+            finally { Marshal.ReleaseComObject(source); source = null; }
+        }
 
         [ComImport, Guid("2246EA2D-CAEA-4444-A3C4-6DE827E44313"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         public interface IVisibility
@@ -198,7 +206,7 @@ namespace MacShell
                 again = new DispatcherTimer(TimeSpan.FromMinutes(1), DispatcherPriority.Normal, delegate { if (on && !Down()) { Off(); Set(); } }, disp); again.Stop();
                 ready.Set(); Dispatcher.Run(); Off();
             }) { IsBackground = true, Name = "WinKey", Priority = ThreadPriority.Highest };
-            thread.SetApartmentState(ApartmentState.STA); thread.Start(); ready.WaitOne();
+            thread.SetApartmentState(ApartmentState.STA); thread.Start(); ready.WaitOne(); ready.Dispose();
         }
         public void Arm(bool want) { disp.BeginInvoke(DispatcherPriority.Send, new Action(delegate { if (on == want) return; on = want; if (on) { Set(); again.Start(); } else { again.Stop(); Off(); } })); }
         void Set() { alone = false; handle = LookNative.SetWindowsHookEx(13, proc, LookNative.GetModuleHandle(null), 0); if (handle == IntPtr.Zero) Log.Write("start menu: no hook, error " + Marshal.GetLastWin32Error()); }
@@ -280,18 +288,26 @@ namespace MacShell
             string f = Path.Combine(Log.Dir, "start-import.json"); try { File.Delete(f); } catch { }
             using (var p = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -Command \"Export-StartLayout -Path '" + f.Replace("'", "''") + "'\"") { UseShellExecute = false, CreateNoWindow = true })) if (!p.WaitForExit(30000)) { try { p.Kill(); } catch { } return null; }
             if (!File.Exists(f)) return null; string s = File.ReadAllText(f, Encoding.UTF8); File.Delete(f); var l = new List<string>(); dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-            foreach (Match m in Regex.Matches(s, "\"(packagedAppId|desktopAppId|desktopAppLink)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\""))
+            try
             {
-                string v = Regex.Replace(m.Groups[2].Value, @"\\(u[0-9a-fA-F]{4}|.)", x => x.Groups[1].Length == 5 ? ((char)Convert.ToInt32(x.Groups[1].Value.Substring(1), 16)).ToString() : x.Groups[1].Value); AppEntry a;
-                if (m.Groups[1].Value != "desktopAppLink") a = apps.FirstOrDefault(i => string.Equals(i.Id, v, StringComparison.OrdinalIgnoreCase));
-                else
+                foreach (Match m in Regex.Matches(s, "\"(packagedAppId|desktopAppId|desktopAppLink)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\""))
                 {
-                    v = Environment.ExpandEnvironmentVariables(v); string name = Path.GetFileNameWithoutExtension(v), target = null; try { if (File.Exists(v)) target = (string)shell.CreateShortcut(v).TargetPath; } catch (Exception) { }
-                    var same = apps.Where(i => string.Equals(i.Name, name, StringComparison.CurrentCultureIgnoreCase)).ToList();
-                    a = same.FirstOrDefault(i => string.Equals(i.Target, target, StringComparison.OrdinalIgnoreCase)) ?? same.FirstOrDefault() ?? (string.IsNullOrEmpty(target) ? null : apps.FirstOrDefault(i => string.Equals(i.Target, target, StringComparison.OrdinalIgnoreCase)));
+                    string v = Regex.Replace(m.Groups[2].Value, @"\\(u[0-9a-fA-F]{4}|.)", x => x.Groups[1].Length == 5 ? ((char)Convert.ToInt32(x.Groups[1].Value.Substring(1), 16)).ToString() : x.Groups[1].Value); AppEntry a;
+                    if (m.Groups[1].Value != "desktopAppLink") a = apps.FirstOrDefault(i => string.Equals(i.Id, v, StringComparison.OrdinalIgnoreCase));
+                    else
+                    {
+                        v = Environment.ExpandEnvironmentVariables(v); string name = Path.GetFileNameWithoutExtension(v), target = null;
+                        object link = null;
+                        try { if (File.Exists(v)) { link = shell.CreateShortcut(v); target = (string)((dynamic)link).TargetPath; } }
+                        catch (Exception) { }
+                        finally { if (link != null) Marshal.ReleaseComObject(link); }
+                        var same = apps.Where(i => string.Equals(i.Name, name, StringComparison.CurrentCultureIgnoreCase)).ToList();
+                        a = same.FirstOrDefault(i => string.Equals(i.Target, target, StringComparison.OrdinalIgnoreCase)) ?? same.FirstOrDefault() ?? (string.IsNullOrEmpty(target) ? null : apps.FirstOrDefault(i => string.Equals(i.Target, target, StringComparison.OrdinalIgnoreCase)));
+                    }
+                    if (a != null && !l.Contains(a.Id)) l.Add(a.Id);
                 }
-                if (a != null && !l.Contains(a.Id)) l.Add(a.Id);
             }
+            finally { Marshal.ReleaseComObject((object)shell); }
             return l;
         }
     }
@@ -315,8 +331,9 @@ namespace MacShell
         // {folder}\rest as a path
         static string Full(string s)
         {
-            Guid g; if (s.Length < 39 || s[0] != '{' || s[37] != '}' || !Guid.TryParse(s.Substring(0, 38), out g)) return s; IntPtr p; if (SHGetKnownFolderPath(ref g, 0x4000, IntPtr.Zero, out p) != 0) return s;
-            try { return Marshal.PtrToStringUni(p) + s.Substring(38); } finally { Marshal.FreeCoTaskMem(p); }
+            Guid g; if (s.Length < 39 || s[0] != '{' || s[37] != '}' || !Guid.TryParse(s.Substring(0, 38), out g)) return s;
+            IntPtr p; int hr = SHGetKnownFolderPath(ref g, 0x4000, IntPtr.Zero, out p);
+            try { return hr == 0 ? Marshal.PtrToStringUni(p) + s.Substring(38) : s; } finally { Marshal.FreeCoTaskMem(p); }
         }
         [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath(ref Guid id, uint flags, IntPtr token, out IntPtr path);
     }
@@ -359,7 +376,7 @@ namespace MacShell
             AutomationProperties.SetName(c.View, name); if (c.App != null && c.App.Note != null) c.View.ToolTip = c.App.Name + " (" + c.App.Note + ")"; to.Children.Add(c.View); l.Add(c);
             c.View.MouseMove += delegate (object s, MouseEventArgs e) { if (pressed == c) { Drag(e.GetPosition(layer)); return; } POINT p; Native.GetCursorPos(out p); if (p.X == rest.X && p.Y == rest.Y) return; rest = p; Choose(c, false); };
             c.View.MouseLeave += delegate { if (chosen == c && pressed == null && menu == null) Choose(null, false); };
-            c.View.MouseLeftButtonDown += delegate (object s, MouseButtonEventArgs e) { e.Handled = true; pressed = c; pressAt = e.GetPosition(layer); if (c.View.CaptureMouse()) pic.Opacity = Theme.PressOpacity; };
+            c.View.MouseLeftButtonDown += delegate (object s, MouseButtonEventArgs e) { e.Handled = true; if (!c.View.CaptureMouse()) return; pressed = c; pressAt = e.GetPosition(layer); pic.Opacity = Theme.PressOpacity; };
             c.View.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e) { e.Handled = true; if (pressed != c) return; bool was = dragging, over = c.View.IsMouseOver; Release(true); if (!was && over) Run(c); };
             c.View.LostMouseCapture += delegate { pic.Opacity = 1; if (pressed == c) Release(false); };
             c.View.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e) { e.Handled = true; Choose(c, false); Menu(c); };
@@ -481,14 +498,21 @@ namespace MacShell
             worker.Post(delegate
             {
                 string name = Environment.UserName; BitmapSource b = null;
-                try { IntPtr p; if (NetUserGetInfo(null, name, 10, out p) == 0) { string s = Marshal.PtrToStringUni(Marshal.ReadIntPtr(p, 3 * IntPtr.Size)); NetApiBufferFree(p); if (!string.IsNullOrWhiteSpace(s)) name = s; } } catch (Exception e) { Log.Error("start menu", e); }
                 try
                 {
-                    string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value, f; using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\" + sid)) f = k == null ? null : new[] { "Image96", "Image192", "Image208", "Image448" }.Select(n => k.GetValue(n) as string).FirstOrDefault(n => n != null && File.Exists(n));
+                    IntPtr p; if (NetUserGetInfo(null, name, 10, out p) == 0)
+                        try { string s = Marshal.PtrToStringUni(Marshal.ReadIntPtr(p, 3 * IntPtr.Size)); if (!string.IsNullOrWhiteSpace(s)) name = s; }
+                        finally { NetApiBufferFree(p); }
+                }
+                catch (Exception e) { Log.Error("start menu", e); }
+                try
+                {
+                    string sid, f; using (var user = System.Security.Principal.WindowsIdentity.GetCurrent()) sid = user.User.Value;
+                    using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\" + sid)) f = k == null ? null : new[] { "Image96", "Image192", "Image208", "Image448" }.Select(n => k.GetValue(n) as string).FirstOrDefault(n => n != null && File.Exists(n));
                     if (f != null) { var i = new BitmapImage(); i.BeginInit(); i.CacheOption = BitmapCacheOption.OnLoad; i.UriSource = new Uri(f); i.EndInit(); i.Freeze(); b = DockIcons.Resize(i, 64, 64); }
                 }
                 catch (Exception e) { Log.Error("start menu picture", e); }
-                ui.BeginInvoke(new Action(delegate { who.Text = name; if (b != null) { face.Child = null; var i = new ImageBrush(b); RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); face.Background = i; } }));
+                ui.BeginInvoke(new Action(delegate { if (disposed) return; who.Text = name; if (b != null) { face.Child = null; var i = new ImageBrush(b); RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); face.Background = i; } }));
             });
         }
         [DllImport("netapi32.dll", CharSet = CharSet.Unicode)] static extern int NetUserGetInfo(string server, string user, int level, out IntPtr p);

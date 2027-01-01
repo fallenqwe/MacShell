@@ -171,7 +171,8 @@ namespace MacShell
             if (disposed || IsOpen) return; RememberFocus(); IsOpen = true; at = above.Monitor; var a = at.Inner; scale = at.Scale; int gap = (int)Math.Round(10 * scale); if (above.At.Top <= a.Top) above.At = left ? new RECT { Left = a.Left, Right = a.Left, Top = a.Bottom, Bottom = a.Bottom } : new RECT { Left = a.Right, Right = a.Right, Top = a.Bottom, Bottom = a.Bottom };
             int w = Math.Min((int)Math.Round(wide * scale), a.Width - 2 * gap), bottom = Math.Min(above.At.Top, a.Bottom) - gap, h = Math.Min((int)Math.Round(tall * scale), bottom - a.Top - gap);
             int x = Math.Max(a.Left + gap, Math.Min(left ? above.At.Left : above.At.Right - w, a.Right - gap - w)); Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, bottom - h, w, h, Native.SWP_NOACTIVATE);
-            zoom.ScaleX = zoom.ScaleY = scale / HwndSource.FromHwnd(hwnd).CompositionTarget.TransformToDevice.M11; Opening(); win.Show(); Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, bottom - h, w, h, Native.SWP_NOACTIVATE); Fit(); Opened(); been = false; openedAt = Environment.TickCount; if (focus) Front();
+            zoom.ScaleX = zoom.ScaleY = scale / HwndSource.FromHwnd(hwnd).CompositionTarget.TransformToDevice.M11; Opening(); win.Show(); Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, bottom - h, w, h, Native.SWP_NOACTIVATE); Fit(); Opened(); been = false; openedAt = Environment.TickCount;
+            DockModule.WindowOpened(at); if (focus) Front();
             if (grip == null) grip = new Grip(hwnd, Resized); grip.Show(scale, (int)Math.Round(least * scale), (int)Math.Round(low * scale));
         }
         public void Close()

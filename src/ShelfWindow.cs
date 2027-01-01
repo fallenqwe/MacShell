@@ -53,7 +53,7 @@ namespace MacShell
                 {
                     var folder = Place("Games");
                     var file = Path.Combine(folder, "collection.json");
-                    var prefs = ShelfPrefs.Load(file);
+                    var prefs = ShelfPrefs.Load(file); if (prefs == null) return;
                     var catalog = new ShelfCatalog(() => Volatile.Read(ref epoch) != run);
                     new GameLibrary(catalog).Scan(prefs.Folders.ToArray(), prefs.Games.ToArray());
                     if (catalog.Stop()) return;
@@ -161,7 +161,16 @@ namespace MacShell
             browser.Loading();
             worker.Post(delegate
             {
-                if (prefs == null) prefs = ShelfPrefs.Load(file);
+                if (prefs == null && (prefs = ShelfPrefs.Load(file)) == null)
+                {
+                    win.Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        if (!IsOpen || generation != current) return;
+                        reading = again = false; reload.IsEnabled = true; rescan.Start();
+                        browser.Note("Не удалось прочитать часть библиотеки. Нажмите F5, чтобы повторить.", true);
+                    }));
+                    return;
+                }
                 var catalog = new ShelfCatalog(() => Volatile.Read(ref generation) != current);
                 try
                 {
@@ -240,7 +249,7 @@ namespace MacShell
         void Save()
         {
             if (worker == null || browser.Prefs == null) return;
-            var text = browser.Prefs.Serialize(); string file = LibraryFile; pending[file] = text;
+            var prefs = browser.Prefs; var text = prefs.Serialize(); string file = LibraryFile; pending[file] = text;
             worker.Post(delegate
             {
                 try
@@ -249,7 +258,7 @@ namespace MacShell
                     {
                         // A close and reopen on a different monitor may overtake a queued write.
                         if (pending[file] != text) return;
-                        Directory.CreateDirectory(Path.GetDirectoryName(file)); Exchange.Write(file, text, true);
+                        Directory.CreateDirectory(Path.GetDirectoryName(file)); prefs.Write(file, text);
                     }
                 }
                 catch (Exception e)

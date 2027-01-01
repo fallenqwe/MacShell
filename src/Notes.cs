@@ -41,6 +41,7 @@ namespace MacShell
         // ---------------------------------------------------------------- for the other modules, UI thread only
         internal static int Beside { get { return current == null || current.toasts == null ? 0 : current.toasts.Beside; } } // the width our panel takes at the right edge
         internal static Func<bool> OpenForTests;
+        internal static bool Running { get { return current != null; } }
         public static bool IsOpen { get { return OpenForTests != null ? OpenForTests() : current != null && current.window != null && current.window.IsOpen; } }
         internal static bool HostedOn(MonitorInfo m) { return IsOpen && current.window.Hosted && current.window.Monitor.Device == m.Device; }
         internal static bool OwnsInput(IntPtr h) { return IsOpen && current.window.Hosted && (current.window.Handle == h || current.window.Plate == h); }
@@ -63,7 +64,7 @@ namespace MacShell
         {
             if (stopped) return; stopped = true; if (current == this) current = null;
             prewarm.Stop(); Shell.DisplaysChanged -= OnDisplays; Shell.FullscreenChanged -= OnFullscreen; Shell.ForegroundChanged -= OnForeground; Shell.WindowsChanged -= toasts.Check; Features.Changed -= OnFeatures;
-            Drop(); NotesMark.Stop(); CalendarService.Stop(); toasts.Stop(); NoBanner(); BannerRow.Gone();
+            Drop(); NotesMark.Stop(); CalendarService.Stop(); toasts.Stop(); NoBanner(); BannerRow.Gone(); ReplyBox.CloseCard();
         }
         void Guard(Action a) { try { a(); } catch (Exception e) { NotesSystem.Fail("panel", e); Drop(); } }
         void Drop() { var w = window; window = null; if (w != null) try { w.Dispose(); } catch (Exception e) { NotesSystem.Fail("stop", e); } }
@@ -93,8 +94,8 @@ namespace MacShell
         static readonly string[] Titles = { "Новое уведомление", "New notification" }; // the two languages this Windows has
         internal static string TestClass, TestTitle;                // tests: a window of their own instead
         const int Gap = 10, Inside = 16;                            // distance to the bar and the edge; the empty rim that the window has around the toast
-        readonly Thread thread; readonly ManualResetEventSlim ready = new ManualResetEventSlim(); Dispatcher d; MacShell.Native.WinEventProc proc; readonly List<IntPtr> hooks = new List<IntPtr>();
-        IntPtr host; bool scoped, ended; int avoid, moves, since; DispatcherTimer later;
+        readonly Thread thread; readonly TaskCompletionSource<bool> ready = new TaskCompletionSource<bool>(); volatile Dispatcher d; MacShell.Native.WinEventProc proc; readonly List<IntPtr> hooks = new List<IntPtr>();
+        IntPtr host; bool scoped; volatile bool ended; int avoid, moves, since; DispatcherTimer later;
         internal static int Moved; // for the tests
         // Our banners are shown instead: the toasts wait beyond the right edge of the screens. Every list of toasts has a number, and it is
         // decided once for each, under the lock, who shows it: the banners (Claim, for each toast) or Windows, in our corner. All are in one
@@ -128,7 +129,7 @@ namespace MacShell
             Log.Write("notes: no banner in time"); Windows_(null);
         }
 
-        public NotesToasts(Action<List<Toast>> show, Action gone, Action other) { this.show = show; this.gone = gone; this.other = other; Reader.Found = t => Post(delegate { Read(t); }); Reader.Gone = delegate { Post(Place); }; thread = new Thread(Run) { IsBackground = true, Name = "Toasts", Priority = ThreadPriority.AboveNormal }; thread.SetApartmentState(ApartmentState.STA); thread.Start(); ready.Wait(3000); }
+        public NotesToasts(Action<List<Toast>> show, Action gone, Action other) { this.show = show; this.gone = gone; this.other = other; Reader.Found = t => Post(delegate { Read(t); }); Reader.Gone = delegate { Post(Place); }; thread = new Thread(Run) { IsBackground = true, Name = "Toasts", Priority = ThreadPriority.AboveNormal }; thread.SetApartmentState(ApartmentState.STA); thread.Start(); ready.Task.Wait(3000); }
         void Run()
         {
             try
@@ -137,10 +138,10 @@ namespace MacShell
                 proc = OnEvent; later = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromSeconds(1) }; later.Tick += delegate { later.Stop(); moves = 0; Place(); };
                 limit = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromMilliseconds(900) }; limit.Tick += delegate { Late(); };
                 guard = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromMilliseconds(500) }; guard.Tick += delegate { if (Reader.Stuck && native != number) { Log.Write("notes: the reader hangs"); Next(); Windows_(null); } };
-                ready.Set(); Look(); Dispatcher.Run();
+                ready.TrySetResult(true); if (ended) return; Look(); Dispatcher.Run();
             }
             catch (Exception e) { NotesSystem.Fail("toasts", e); }
-            finally { ready.Set(); Unhook(); }
+            finally { ready.TrySetResult(true); Unhook(); if (d != null && !d.HasShutdownStarted) d.InvokeShutdown(); }
         }
         void Post(Action a) { if (d != null && !d.HasShutdownStarted) d.BeginInvoke(DispatcherPriority.Send, a); }
 
@@ -175,8 +176,8 @@ namespace MacShell
             if (r.Height < 2 || r.Width < 2 || !ToastReader.Visible(host)) { if (seen) End(); if (r.Height < 2 || r.Width < 2) return; } // empty: Windows places it again when a toast comes
             else if (!seen) { seen = true; Next(); guard.Start(); }
             if (seen && r.Height != height) { height = r.Height; Reader.Look(host); } // another one in the same window, perhaps
-            var m = MonitorInfo.All().FirstOrDefault(x => x.Primary); if (m == null) return; int rim = (int)Math.Round((Inside - Gap) * m.Scale);
-            int x1 = m.Inner.Right - r.Width + (avoid > 0 ? -avoid : rim), y1 = m.Inner.Top - rim; if (!seen || native != number) x1 = MonitorInfo.All().Max(i => i.Bounds.Right) + 200; if (r.Left == x1 && r.Top == y1) return;
+            var screens = MonitorInfo.All(); var m = screens.FirstOrDefault(x => x.Primary); if (m == null) return; int rim = (int)Math.Round((Inside - Gap) * m.Scale);
+            int x1 = m.Inner.Right - r.Width + (avoid > 0 ? -avoid : rim), y1 = m.Inner.Top - rim; if (!seen || native != number) x1 = screens.Max(i => i.Bounds.Right) + 200; if (r.Left == x1 && r.Top == y1) return;
             // Should Windows ever insist on its own place, the two must not push the toast back and forth without end.
             int now = Environment.TickCount; if (unchecked(now - since) > 1000) { since = now; moves = 0; }
             if (++moves > 90) { if (!later.IsEnabled) later.Start(); return; }
@@ -190,19 +191,24 @@ namespace MacShell
         // The next toast comes at the bottom again; one that is on the screen goes there now.
         public void Stop()
         {
+            // Stop may precede the dispatcher's creation if startup timed out.
+            if (ended) return; ended = true;
             Post(delegate
             {
-                ended = true; later.Stop(); limit.Stop(); guard.Stop(); Unhook(); RECT r; var m = MonitorInfo.All().FirstOrDefault(x => x.Primary);
-                if (m != null && host != IntPtr.Zero && MacShell.Native.GetWindowRect(host, out r) && r.Height > 1)
-                    for (int n = 0; n < 3 && !Move(m.Inner.Right - r.Width, m.Inner.Bottom - r.Height); n++) Thread.Sleep(50);
-                d.InvokeShutdown();
+                try
+                {
+                    later.Stop(); limit.Stop(); guard.Stop(); Unhook(); RECT r; var m = MonitorInfo.All().FirstOrDefault(x => x.Primary);
+                    if (m != null && host != IntPtr.Zero && MacShell.Native.GetWindowRect(host, out r) && r.Height > 1)
+                        for (int n = 0; n < 3 && !Move(m.Inner.Right - r.Width, m.Inner.Bottom - r.Height); n++) Thread.Sleep(50);
+                }
+                finally { d.InvokeShutdown(); }
             });
             thread.Join(1500); Reader.Stop();
         }
     }
 
     // ==================================================================== data
-    class Note { public uint Id; public string App, Name, Title, Body; public DateTime Time; public NoteActs Acts; /* null: not known */ public int Tries; public Note Copy() { return (Note)MemberwiseClone(); } public string Key { get { return App ?? "?" + Name; } } }
+    class Note { public uint Id; public string App, Name, Title, Body; public DateTime Time; public NoteActs Acts; /* null: not known */ public int Tries; public Note Copy() { return (Note)MemberwiseClone(); } public Tuple<uint, DateTime> Record { get { return Tuple.Create(Id, Time); } } public string Key { get { return App ?? "?" + Name; } } }
     class NotesAnswer { public bool Allowed, Ask; public List<Note> List = new List<Note>(); }
 
     // Everything the centre asks from Windows. Called on pool threads. Tests replace it.
@@ -359,7 +365,7 @@ namespace MacShell
             var mon = Test ?? MenuBarModule.PanelMonitor(wanted, Hosted); if (mon == null) return;
             double k = mon.Scale; Monitor = mon; IsOpen = true; suppress = busy = false; openedAt = Environment.TickCount; tick = 0; open.Clear(); minute = -1; mutedOpen = false;
             pxW = (int)Math.Round((Wide + Gap + Pad) * k); pxH = mon.Inner.Height; origin = new POINT { X = mon.Inner.Right - (int)Math.Round((Wide + Gap) * k), Y = mon.Inner.Top + (int)Math.Round(Gap * k) };
-            double high = Math.Floor(pxH / k) - 2 * Gap; panel.Height = high; shadow.Fit(Wide, high); list.BeginAnimation(UIElement.OpacityProperty, null);
+            double high = Math.Floor(pxH / k) - 2 * Gap; panel.Height = high; shadow.Fit(Wide, high); list.RenderTransform = null; list.BeginAnimation(UIElement.OpacityProperty, null);
             // With little room the calendar scrolls away together with the notifications.
             low = high < (CalendarService.Connected ? 780 : 660); if (low != content.Children.Contains(foot)) { if (low) { rows.Children.Remove(foot); content.Children.Add(foot); } else { content.Children.Remove(foot); rows.Children.Add(foot); } }
             notice.VerticalAlignment = low ? VerticalAlignment.Top : VerticalAlignment.Center;
@@ -392,7 +398,7 @@ namespace MacShell
             if (hidden) { CompositionTarget.Rendering -= Frame; Vanish(); } else Go(Travel); if (Shown != null) Shown(false);
         }
         // Nothing of the notifications stays in the pictures of a hidden window.
-        void Vanish() { win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); list.Children.Clear(); muted.Children.Clear(); places.Clear(); chosen = carded = null; agenda.Children.Clear(); agendaScroll.Content = null; }
+        void Vanish() { win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); list.Children.Clear(); muted.Children.Clear(); places.Clear(); chosen = carded = null; month.Busy = null; agenda.Children.Clear(); agendaScroll.Content = null; }
 
         void Watch()
         {
@@ -441,10 +447,12 @@ namespace MacShell
         }
         CalEvent chosen, carded; // chosen: its card is there instead of the list
         internal void Event(CalEvent e) { chosen = e; month.Selected = e.Start.Date; Turn(new DateTime(e.Start.Year, e.Start.Month, 1)); if (low) scroll.ScrollToEnd(); }
+        // Use the month already on screen unless the user has paged away from the selected day.
+        List<CalEvent> Week(DateTime d) { return month.Busy != null && d >= month.First && d < month.First.AddDays(42) ? month.Busy : CalendarService.Page(d.AddDays(-(((int)d.DayOfWeek + 6) % 7))); }
         void Card()
         {
             // It may have been read again meanwhile, moved or deleted.
-            var d = month.Selected; var from = d.AddDays(-(((int)d.DayOfWeek + 6) % 7)); var e = CalendarService.Page(from).FirstOrDefault(x => x.Id == chosen.Id && x.Start == chosen.Start && x.Calendar == chosen.Calendar); if (e == null) { chosen = null; return; }
+            var d = month.Selected; var e = Week(d).FirstOrDefault(x => x.Id == chosen.Id && x.Start == chosen.Start && x.Calendar == chosen.Calendar); if (e == null) { chosen = null; return; }
             double at = carded != null && carded.Id == e.Id && carded.Start == e.Start ? agendaScroll.VerticalOffset : 0; chosen = carded = e; agendaScroll.Content = null; agenda.Children.Clear(); place.Child = null; agenda.Children.Add(new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(0, 6, 0, 5) });
             agendaScroll.MaxHeight = Math.Max(Few, Math.Min(340, panel.Height - 560)); agendaScroll.ScrollToVerticalOffset(at); var part = agendaScroll.Parent as Panel; if (part != null) part.Children.Remove(agendaScroll);
             agenda.Children.Add(CalendarCard.View(e, DateTime.Now, low ? null : agendaScroll, delegate { chosen = null; Agenda(); }, delegate { Google(e.Start.Date); }, delegate (string url) { Close(); CalendarCard.Browse(url); })); Put(agenda);
@@ -462,7 +470,7 @@ namespace MacShell
             var d = month.Selected; var head = new DockPanel { Margin = new Thickness(7, 0, 0, 2) }; var g = MenuBarModule.Glyph("\uE8A7", 11); g.HorizontalAlignment = HorizontalAlignment.Center;
             var web = new MenuBarModule.FlatButton(g, new Thickness(0), 6) { Width = 26, Height = 22, ToolTip = "Открыть в Google Календаре" }; AutomationProperties.SetName(web, "Открыть этот день в Google Календаре"); web.Click += delegate { Google(d); }; DockPanel.SetDock(web, Dock.Right); head.Children.Add(web);
             var name = MenuBarModule.Label(CalendarView.DayName(d, DateTime.Today), 12.5, FontWeights.SemiBold); name.TextTrimming = TextTrimming.CharacterEllipsis; head.Children.Add(name); agenda.Children.Add(head);
-            var from = d.AddDays(-(((int)d.DayOfWeek + 6) % 7)); var l = CalendarView.Day(d, CalendarService.Page(from), DateTime.Now, e => { chosen = e; Agenda(); });
+            var l = CalendarView.Day(d, Week(d), DateTime.Now, e => { chosen = e; Agenda(); });
             if (l.Children.Count == 0) l.Children.Add(CalendarView.Say(CalendarService.Waiting ? "Загружаю события…" : "Событий нет")); agendaScroll.Content = null; place.Child = null;
             if (low) agenda.Children.Add(l); else
             {
@@ -497,7 +505,7 @@ namespace MacShell
                 bool was = failed; failed = a == null; if (a == null) { answer = null; if (!was && IsOpen) Show(); return; }
                 // What was removed after the question was asked can still be in the answer. If Windows keeps it for longer, it was not removed.
                 foreach (uint id in gone.Where(g => unchecked(start - g.Value) > 5000 || (unchecked(start - g.Value) > 0 && a.List.All(x => x.Id != g.Key))).Select(g => g.Key).ToList()) gone.Remove(id);
-                a.List.RemoveAll(x => gone.ContainsKey(x.Id) || NotesMuted.Has(x.App)); a.List.Sort((x, y) => y.Time != x.Time ? y.Time.CompareTo(x.Time) : y.Id.CompareTo(x.Id));
+                ReplyBox.Tidy(a); a.List.RemoveAll(x => gone.ContainsKey(x.Id) || NotesMuted.Has(x.App)); a.List.Sort((x, y) => y.Time != x.Time ? y.Time.CompareTo(x.Time) : y.Id.CompareTo(x.Id));
                 bool same = !was && answer != null && answer.Allowed == a.Allowed && answer.List.SequenceEqual(a.List); answer = a; if (IsOpen && !same) Show(); LoadIcons(); if (!IsOpen) answer = null;
                 if (a.Ask && !asked && IsOpen) { asked = true; sys.Ask(delegate { if (!disposed && IsOpen) Read(); }); }
             }
@@ -560,11 +568,11 @@ namespace MacShell
 
         // ---- a reply in the list
         void DeliveryChanged(uint id) { if (IsOpen && answer != null && answer.List.Any(n => n.Id == id)) Show(); }
-        uint writingId; void Keep() { if (writing.Text.Trim().Length > 0 && !writing.Sending) ReplyBox.Drafts[writingId] = writing.Text; }
+        Tuple<uint, DateTime> writingId; void Keep() { if (writing.Text.Trim().Length > 0 && !writing.Sending) ReplyBox.Drafts[writingId] = writing.Text; }
         void Unwrite() { if (writing == null) return; writing = null; NotesFocus.Give(hwnd); Show(); }
         void Write(Note n, string name, Panel into, FrameworkElement card)
         {
-            if (busy || writing != null) return; var b = writing = new ReplyBox(n.Acts.Hint, name) { Margin = new Thickness(11, 0, 11, 11), Cancel = Unwrite, Grab = delegate { NotesFocus.Take(hwnd); } }; writingId = n.Id; string draft; if (ReplyBox.Drafts.TryGetValue(n.Id, out draft)) { ReplyBox.Drafts.Remove(n.Id); b.Box.Text = draft; b.Box.CaretIndex = draft.Length; } into.Children.Clear(); into.Children.Add(b);
+            if (busy || writing != null) return; var b = writing = new ReplyBox(n.Acts.Hint, name) { Margin = new Thickness(11, 0, 11, 11), Cancel = Unwrite, Grab = delegate { NotesFocus.Take(hwnd); } }; writingId = n.Record; string draft; if (ReplyBox.Drafts.TryGetValue(writingId, out draft)) { ReplyBox.Drafts.Remove(writingId); b.Box.Text = draft; b.Box.CaretIndex = draft.Length; } into.Children.Clear(); into.Children.Add(b);
             NotesFocus.Take(hwnd); b.Begin();
             b.Send = t => b.Deliver(n, t, () => writing == b, delegate { writing = null; NotesFocus.Give(hwnd); Leave(new List<FrameworkElement> { card }, new List<Note> { n }); });
         }
@@ -661,7 +669,7 @@ namespace MacShell
         {
             if (writing != null)
             {
-                if (!s.Any(n => n.Id == writingId)) Keep();
+                if (!s.Any(n => n.Id == writingId.Item1 && n.Time == writingId.Item2)) Keep();
                 writing = null; NotesFocus.Give(hwnd);
             }
             Remove(s, first, failed); busy = true; int left = l.Count;

@@ -87,6 +87,7 @@ namespace MacShell
             var order = new List<IntPtr>(); Native.EnumWindows(delegate (IntPtr h, IntPtr l) { order.Add(h); return true; }, IntPtr.Zero);
             string front = Native.Class(Native.GetForegroundWindow()); bool desktop = front == "Progman" || front == "WorkerW"; bool move = false;
             foreach (var s in scenes) move |= s.Update(all, order, desktop);
+            if (asked.Count > 64) DockIcons.Retain(icons, asked, scenes.SelectMany(s => s.IconKeys()));
             // Explorer renders its own icons. Its single list spans every display.
             if (move) Pump();
         }
@@ -150,7 +151,7 @@ namespace MacShell
             {
                 var names = new List<string>(); if (!string.IsNullOrEmpty(w.Aumid)) names.Add("shell:AppsFolder\\" + w.Aumid); if (w.ExePath != null) names.Add(w.ExePath);
                 var i = DockIcons.App(names, w.Handle, px, px)[0]; if (i == null) return;
-                ui.BeginInvoke(new Action(delegate { if (mac != macIcons) return; icons[k] = i; foreach (var s in scenes) s.Paint(); }));
+                ui.BeginInvoke(new Action(delegate { if (stopped || mac != macIcons || !DockIcons.Current(asked, k)) return; icons[k] = i; foreach (var s in scenes) s.Paint(); }));
             });
             return null;
         }
@@ -327,6 +328,7 @@ namespace MacShell
         // ---------------------------------------------------------------- icons, names and the mouse
         static readonly Brush Catch = Theme.Frozen(1, 0, 0, 0), Card = Theme.Frozen(0x66, 0x2A, 0x2A, 0x2E), Pill = Theme.Frozen(0xD9, 0x2A, 0x2A, 0x2D);
         static readonly Pen Ring = MakeRing(); static Pen MakeRing() { var p = new Pen(Theme.Frozen(0xB0, 0xFF, 0xFF, 0xFF), 2); p.Freeze(); return p; }
+        internal IEnumerable<string> IconKeys() { return left.Select(g => g.Key + "|" + Px(32)); }
         public void Paint()
         {
             if (view == null) return;

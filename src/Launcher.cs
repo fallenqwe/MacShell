@@ -23,7 +23,8 @@ namespace MacShell
         const int All = 0, Pins = 1, Frequent = 2, Recent = 3;
         const double Wide = 750, Tall = 760, Radius = Theme.PanelRadius, Pad = 44;
         static readonly Brush InputSurface = Theme.Frozen(1, 0, 0, 0);
-        static readonly int[] Buttons = { 1, 2, 4 };
+        DockButtons buttons;
+        DockModule calledDock;
         readonly Window win;
         readonly IntPtr hwnd;
         readonly SpotPlate plate;
@@ -276,8 +277,8 @@ namespace MacShell
             }
             if (!preview)
             {
-                Front(); foreach (int key in Buttons) DockNative.GetAsyncKeyState(key);
-                DockModule.Call(mon);
+                Front(); buttons.Poll();
+                calledDock = DockModule.Call(mon, Above ? before : IntPtr.Zero);
                 if (Above) MenuBarModule.LauncherChanged(mon);
                 files.Warm();
                 if (Full) Sentry();
@@ -333,7 +334,7 @@ namespace MacShell
         public void Close(bool giveBack)
         {
             if (!IsOpen) { if (closing && !giveBack) Hide(); return; }
-            if (!preview) DockModule.Leave_();
+            calledDock?.LeaveCalled(giveBack); calledDock = null;
             if (Above) MenuBarModule.DismissPanel(Monitor);
             Rename(); IsOpen = false; serial++; StopScroll(); CancelGesture();
             if (Above) MenuBarModule.LauncherChanged(Monitor);
@@ -399,7 +400,7 @@ namespace MacShell
             if (preload == null && Idle() && stage.CanPreload(middleRow))
                 preload = ui.BeginInvoke(DispatcherPriority.Background, new Action(Preload));
             if (preview) return;
-            bool now = false; foreach (int k in Buttons) now |= (DockNative.GetAsyncKeyState(k) & 0x8001) != 0;
+            bool now = buttons.Poll();
             if (!now) held = false;
             if (leaving) { if (!now) Close(false); return; }
             if (now && !held)
@@ -435,9 +436,12 @@ namespace MacShell
             try { Close(false); } catch (Exception e) { Log.Error("launcher close", e); }
             StopSentry(); StopScroll(); watch.Stop(); cool.Stop(); CompositionTarget.Rendering -= Drawn;
             files.Stop(); worker.Stop();
-            if (stage != null) stage.Dispose();
-            if (glass != null) glass.Dispose(); if (plate != null) plate.DestroyHandle();
-            win.Close();
+            try { if (stage != null) stage.Dispose(); }
+            finally
+            {
+                try { if (glass != null) glass.Dispose(); }
+                finally { if (plate != null) plate.DestroyHandle(); win.Close(); }
+            }
         }
     }
 }

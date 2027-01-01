@@ -98,12 +98,12 @@ namespace MacShell
         const string Class = "Shell_TrayWnd"; public const string Title = "MacShell tray"; // the title tells it from Explorer's, see Native.TrayWindow
         readonly Action changed; readonly Thread thread; Dispatcher own; IntPtr me; TrayNative.Proc proc; uint created; volatile bool stopped; int lost, asked;
         readonly Dictionary<string, TrayIcon> icons = new Dictionary<string, TrayIcon>(); readonly List<string> order = new List<string>(); readonly Dictionary<string, RECT> places = new Dictionary<string, RECT>(); // all under lock (icons)
-        readonly ManualResetEvent ready = new ManualResetEvent(false); Exception failure;
+        readonly System.Threading.Tasks.TaskCompletionSource<bool> ready = new System.Threading.Tasks.TaskCompletionSource<bool>(); Exception failure;
 
         readonly Dispatcher ui; IntPtr band; TrayNative.Proc bandProc; const string BandClass = "MacShellTaskBand", BandName = "TaskbandHWND";
         public TrayHost(Action changed, Dispatcher ui) { this.changed = changed; this.ui = ui; thread = new Thread(Run) { IsBackground = true, Name = "Tray" }; thread.SetApartmentState(ApartmentState.STA); thread.Start(); }
-        public void Wait() { if (!ready.WaitOne(3000)) { stopped = true; throw new System.ComponentModel.Win32Exception(1460); } if (failure != null) throw failure; }
-        public void Stop() { stopped = true; if (!ready.WaitOne(0)) return; if (failure == null) own.BeginInvokeShutdown(DispatcherPriority.Send); if (!thread.Join(3000)) Log.Write("tray: the window did not close in time"); }
+        public void Wait() { if (!ready.Task.Wait(3000)) { stopped = true; throw new System.ComponentModel.Win32Exception(1460); } if (failure != null) throw failure; }
+        public void Stop() { stopped = true; if (!ready.Task.IsCompleted) return; if (failure == null) own.BeginInvokeShutdown(DispatcherPriority.Send); if (!thread.Join(3000)) Log.Write("tray: the window did not close in time"); }
         public List<TrayIcon> All()
         {
             lock (icons)
@@ -118,7 +118,7 @@ namespace MacShell
 
         void Run()
         {
-            IntPtr mod = IntPtr.Zero; bool registered = false;
+            IntPtr mod = IntPtr.Zero; bool registered = false, bandRegistered = false;
             try
             {
                 own = Dispatcher.CurrentDispatcher; mod = TrayNative.GetModuleHandle(null);
@@ -127,7 +127,8 @@ namespace MacShell
                 me = TrayNative.CreateWindowEx(0x08000088, Class, Title, 0x80000000, r.Left, r.Top, r.Width, r.Height, IntPtr.Zero, IntPtr.Zero, mod, IntPtr.Zero); if (me == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(); // topmost, tool window, no-activate; never shown
                 TrayNative.ChangeWindowMessageFilterEx(me, 0x4A, 1, IntPtr.Zero); // as Explorer's window: also from sandboxed programs
                 // Programs look for the list of buttons by this name on the first taskbar they find, ours; without it their progress reaches nobody.
-                bandProc = Band; var bc = new TrayNative.WNDCLASS { Proc = bandProc, Instance = mod, Name = BandClass }; if (TrayNative.RegisterClass(ref bc) != 0) band = TrayNative.CreateWindowEx(0x08000080, BandClass, BandClass, 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, mod, IntPtr.Zero);
+                bandProc = Band; var bc = new TrayNative.WNDCLASS { Proc = bandProc, Instance = mod, Name = BandClass }; bandRegistered = TrayNative.RegisterClass(ref bc) != 0;
+                if (bandRegistered) band = TrayNative.CreateWindowEx(0x08000080, BandClass, BandClass, 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, mod, IntPtr.Zero);
                 if (band == IntPtr.Zero) Log.Write("tray: no progress"); else { foreach (uint n in new uint[] { 0x43C, 0x440, 0x441 }.Concat(TaskBand.Extra)) TrayNative.ChangeWindowMessageFilterEx(band, n, 1, IntPtr.Zero); TrayNative.SetProp(me, BandName, band); }
                 // Explorer lifts its window while the taskbar is being hidden. The programs are asked when ours has stood first for a while, and again if it did not stay first while they answered.
                 First(); int calm = 0, calls = 0, since = 0, sweep = 0, warmup = 200;
@@ -149,8 +150,9 @@ namespace MacShell
                 t.Start();
             }
             catch (Exception e) { failure = e; }
-            ready.Set(); if (!stopped && failure == null) Dispatcher.Run();
-            if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook); if (me != IntPtr.Zero) { TrayNative.RemoveProp(me, BandName); TrayNative.DestroyWindow(me); } if (band != IntPtr.Zero) { TrayNative.DestroyWindow(band); TrayNative.UnregisterClass(BandClass, mod); } if (registered) TrayNative.UnregisterClass(Class, mod);
+            ready.SetResult(true); if (!stopped && failure == null) Dispatcher.Run();
+            if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook); if (me != IntPtr.Zero) { TrayNative.RemoveProp(me, BandName); TrayNative.DestroyWindow(me); } if (band != IntPtr.Zero) TrayNative.DestroyWindow(band); if (bandRegistered) TrayNative.UnregisterClass(BandClass, mod); if (registered) TrayNative.UnregisterClass(Class, mod);
+            if (own != null && !own.HasShutdownStarted) own.InvokeShutdown(); // startup failed or was cancelled before Run
         }
         Native.WinEventProc lifted; IntPtr hook, heard;
         // Told at once when Explorer shows or lifts its taskbar; also after it was restarted.
@@ -162,6 +164,7 @@ namespace MacShell
         bool First() { if (Native.FindWindow(Class, null) == me) return true; Native.SetWindowPos(me, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE); return false; }
         void Sweep()
         {
+            TaskBand.Tidy();
             bool any = false; lock (icons) foreach (var k in order.Where(k => !Native.IsWindow(icons[k].Window)).ToList()) { Drop(k); any = true; } if (any) changed();
         }
         void Drop(string k) { icons.Remove(k); order.Remove(k); places.Remove(k); }

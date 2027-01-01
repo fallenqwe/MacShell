@@ -21,6 +21,12 @@ namespace MacShell
     {
         static void LauncherGeometry()
         {
+            var entries = new List<AppEntry> { new AppEntry(), new AppEntry { Name = "Test", Note = "Folder", New = true } };
+            var snapshot = PadContents.Snapshot(entries, 1, 1);
+            var stamp = new PadContents(); stamp.Capture(snapshot, 0, 1, "");
+            Check(stamp.Matches(entries, 1, 1, ""), "new app row keeps requesting a redraw");
+            entries[1].New = false;
+            Check(snapshot[0].New && !stamp.Matches(entries, 1, 1, ""), "preloaded row kept an obsolete new app dot");
             foreach (bool pad in new[] { false, true })
                 foreach (bool start in new[] { false, true })
                 {

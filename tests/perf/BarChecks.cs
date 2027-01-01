@@ -20,6 +20,8 @@ namespace MacShell
         class SomeNotes : NotesSystem { public readonly List<Note> All = new List<Note>(); public override NotesAnswer Read(List<Note> known) { lock (All) return new NotesAnswer { Allowed = true, List = All.ToList() }; } }
         static void MarkChecks()
         {
+            Check(SettingsWindow.CanReopen(int.MinValue, null) && SettingsWindow.CanReopen(int.MinValue, 0) &&
+                !SettingsWindow.CanReopen(int.MinValue, int.MaxValue) && SettingsWindow.CanReopen(int.MinValue + 250, int.MaxValue), "settings lists after 25 days of uptime");
             Check(OtherClock.Zone("Europe/Moscow") == "Russian Standard Time" && OtherClock.Zone("Asia/Tokyo") == "Tokyo Standard Time" && OtherClock.Zone("No/Where") == null && OtherClock.Zone("") == null, "time zones");
             var utc = new DateTime(2026, 12, 29, 22, 13, 42, DateTimeKind.Utc); var here = TimeZoneInfo.FindSystemTimeZoneById("Romance Standard Time");
             Check(OtherClock.Text(utc, here, false, "", "", "вт 29 дек.") == "вт 29 дек.  23:13" && OtherClock.Text(utc, here, true, "", "", "вт 29 дек.") == "вт 29 дек.  23:13:42", "clock");
@@ -28,7 +30,33 @@ namespace MacShell
             c = new Config(); Check(!c.ClockSeconds && !c.LayoutList && c.ClockZone == "" && c.On("locuse") && !c.On("startUsed") && !c.On("startRecent"), "what is on at first");
             var names = typeof(MenuBarModule).GetNestedType("KeyboardLayout", BindingFlags.NonPublic); Func<long[], string[]> say = l => ((List<KeyValuePair<IntPtr, string>>)names.GetMethod("Names", Hidden).Invoke(null, new object[] { l.Select(i => new IntPtr(i)).ToList() })).Select(k => k.Value).ToArray();
             Check(say(new[] { 0x04190419L, 0x04090409L }).SequenceEqual(new[] { "Русский", "English" }), "layouts: " + string.Join(", ", say(new[] { 0x04190419L, 0x04090409L }))); var two = say(new long[] { 0x04090409, unchecked((int)0xF0020409) }); Check(two.Distinct().Count() == 2 && two.All(t => t.StartsWith("English, ")), "two of one language"); Console.WriteLine(string.Join(" | ", two));
-            NotesMarks(); There("marks-there");
+            LookChecks(); BandSweep(); NotesMarks(); CentreRefresh(); There("marks-there");
+        }
+        static void LookChecks()
+        {
+            using (var selection = new LookSelection(delegate { }))
+            {
+                selection.Dispose(); selection.Ask(IntPtr.Zero);
+                Check(Get(selection, "worker") == null, "a queued selection restarted Quick Look after stop");
+            }
+            string file = Path.Combine(Log.Dir, Guid.NewGuid().ToString("N"));
+            using (var pdf = new LookPdf(file + ".pdf", 64, 64))
+            {
+                Check(pdf.Ready.Task.Wait(5000) && pdf.Error != null, "missing PDF did not finish");
+                pdf.Dispose(); pdf.Want(new List<KeyValuePair<int, int>>());
+                bool closed = false;
+                try { ((System.Threading.AutoResetEvent)Get(pdf, "wake")).WaitOne(0); } catch (ObjectDisposedException) { closed = true; }
+                Check(closed, "PDF render thread kept its wait handle");
+            }
+            try
+            {
+                string text = new string('a', 999) + "\U0001F642" + new string('b', 11);
+                File.WriteAllText(file, text); var c = new LookContent();
+                Check(LookLoader.LoadText(c, file) && c.Lines.Count == 2 && c.Lines[0].Length == 999 && string.Concat(c.Lines) == text, "Quick Look split a surrogate pair");
+                File.WriteAllText(file, new string('x', 9000));
+                Check(LookLoader.LoadText(c, file) && c.Lines.Count == 9 && c.Lines.Last().Length == 1000, "Quick Look lost the text after the initial sample");
+            }
+            finally { File.Delete(file); }
         }
         static void NotesMarks()
         {
@@ -47,6 +75,13 @@ namespace MacShell
                 Check(NotesMark.Count == 0, "a displayed notification is still new");
                 lock (s.All) s.All.RemoveRange(1, 2);
                 NotesMark.Hush = () => { throw new IOException(); }; NotesMark.Look(); ToastPump(200); Check(NotesMark.Quiet, "Windows does not say"); NotesMark.Stop(); Check(!NotesMark.Quiet && NotesMark.Count == 0, "after the stop"); File.WriteAllText(file, DateTime.UtcNow.AddMinutes(-5).Ticks.ToString()); NotesMark.Hush = () => false; NotesMark.Start(); ToastPump(200); Check(NotesMark.Count == 1, "came while MacShell was off");
+                using (File.Open(file + ".tmp", FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                {
+                    NotesMark.Centre(true); NotesMark.Presented(s.All.ToList()); NotesMark.Centre(false);
+                    add(0); NotesMark.Centre(true); NotesMark.Presented(s.All.ToList()); NotesMark.Centre(false);
+                    NotesMark.Stop(); NotesMark.Start();
+                }
+                ToastPump(300); Check(NotesMark.Count == 0 && File.ReadAllText(file) == s.All.Last().Time.ToUniversalTime().Ticks.ToString(), "restart lost a pending notification mark");
             }
             finally { NotesMark.Changed -= hear; NotesMark.Stop(); NotesModule.Source = real; NotesMark.Hush = hush; File.Delete(file); File.Delete(file + ".bak"); }
         }
@@ -62,7 +97,10 @@ namespace MacShell
                 {
                     ((MacText)Get(b, "LayoutLabel")).Text = "РУ"; type.GetMethod("ApplyVisibility").Invoke(b, null); Set(Get(bars, "where"), "Now", new[] { "Карты" }); Set(Get(bars, "use"), "Now", new[] { "Discord" }); foreach (string f in new[] { "UpdateMicUse", "UpdatePlaceUse", "UpdateClock" }) typeof(MenuBarModule).GetMethod(f, Fields).Invoke(bars, null);
                     type.GetMethod("ShowMarks").Invoke(b, new object[] { 3, false }); ToastPump(150); Snapshot(root(), "marks-" + palette, 2); type.GetMethod("ShowMarks").Invoke(b, new object[] { 120, true }); ToastPump(100); Snapshot(root(), "marks-quiet-" + palette, 2); type.GetMethod("ShowMarks").Invoke(b, new object[] { 0, true }); ToastPump(100); Snapshot(root(), "marks-moon-" + palette, 2);
-                    menu("Clock", "menu-clock"); menu("Volume", "menu-volume"); menu("Network", "menu-network"); right("Network"); Check(Get(bars, "flyout") == null, "second click"); ((Button)Get(b, "PlaceMark")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); ToastPump(200); Check(Get(bars, "flyout") != null && !(bool)Get(bars, "flyoutRight"), "menu of the place");
+                    menu("Clock", "menu-clock"); menu("Volume", "menu-volume");
+                    ((Button)Get(b, "Volume")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    Check(Get(bars, "flyout") != null && !(bool)Get(bars, "flyoutRight"), "left click after the sound menu did not open the sliders");
+                    menu("Network", "menu-network"); right("Network"); Check(Get(bars, "flyout") == null, "second click"); ((Button)Get(b, "PlaceMark")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); ToastPump(200); Check(Get(bars, "flyout") != null && !(bool)Get(bars, "flyoutRight"), "menu of the place");
                     Set(Get(bars, "where"), "Now", new string[0]); typeof(MenuBarModule).GetMethod("UpdatePlaceUse", Fields).Invoke(bars, null); Check(Get(bars, "flyout") == null && !((UIElement)Get(b, "PlaceMark")).IsVisible, "sign stays"); var l = (FrameworkElement)typeof(MenuBarModule).GetMethod("LayoutMenu", Fields).Invoke(bars, null); Check(Children<Button>(l).Count() > 1 || l != null, "layouts"); Snapshot(Plate(l), "menu-layout-" + palette, 2);
                 }
                 finally { typeof(MenuBarModule).GetMethod("CloseFlyout", Fields).Invoke(bars, null); type.GetMethod("Close").Invoke(b, null); }

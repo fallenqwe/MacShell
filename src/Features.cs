@@ -48,7 +48,7 @@ namespace MacShell
         public string DiscordId = "";                               // the user's own application at Discord; not a secret
         public bool ClockSeconds, LayoutList;                       // LayoutList: a click on the layout in the bar opens the list, the right button changes it
         public string ClockCity = "", ClockZone = "";               // a second clock: its city, and the name of the time zone in Windows
-        internal string Values { get { return ClockSeconds + " " + LayoutList + " " + ClockZone + " " + ClockCity + " " + Engine + " " + CalendarRemind + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates + " " + WidgetKey; } }
+        internal string Values { get { return ClockSeconds + " " + LayoutList + " " + ClockZone + " " + ClockCity + " " + Engine + " " + CalendarRemind + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates + " " + PlayerModes + " " + WidgetKey; } }
         public readonly HashSet<string> HiddenPower = new HashSet<string>();
         internal string PowerKey { get { return string.Join(",", HiddenPower.OrderBy(id => id, StringComparer.Ordinal)); } }
         // Icons of programs in the bar that the user has moved himself, by TrayIcon.Name: beside the clock or behind the arrow. The rest are where Windows has them.
@@ -101,7 +101,9 @@ namespace MacShell
             return n.Length == 0 || (id == "barOnWin" || id == "winDock" ? n.All(active) : n.Any(active));
         }
 
-        public static Config Load()
+        public static Config Load() { return Load(false); }
+        bool damaged;
+        static Config Load(bool editing)
         {
             if (Only != null)
             {
@@ -111,12 +113,14 @@ namespace MacShell
                 if (l.Contains("pad")) c.on["start"] = c.on["startFull"] = true;
                 return c;
             }
+            bool bad = false;
             foreach (string f in new[] { FileName, FileName + ".bak" })
             {
-                try { string s = Exchange.Read(f); if (s == null) continue; var c = new Config(); if (c.Parse(s)) return c; } catch (Exception e) { Log.Error("settings", e); continue; }
+                try { string s = Exchange.Read(f); if (s == null) continue; var c = new Config { damaged = bad }; if (c.Parse(s)) return c; } catch (Exception e) { if (editing) throw; Log.Error("settings", e); continue; }
+                bad = true;
                 Log.Write("settings: damaged"); try { File.Copy(f, f + ".bad", true); } catch { }
             }
-            return new Config();
+            return new Config { damaged = bad };
         }
         bool Parse(string s)
         {
@@ -184,12 +188,17 @@ namespace MacShell
             {
                 bool mine = false; try { mine = m.WaitOne(2000); } catch (System.Threading.AbandonedMutexException) { mine = true; }
                 if (!mine) throw new TimeoutException();
-                try { var c = Load(); set(c); c.Save(); return c; } finally { m.ReleaseMutex(); }
+                try { var c = Load(true); set(c); c.Save(!c.damaged); return c; } finally { m.ReleaseMutex(); }
             }
         }
         public void Save()
         {
-            if (Only != null) return; if (!Menu) Menu = Load().Menu; // the main process may have set it meanwhile
+            if (Only != null) return; var old = Load(true); if (!Menu) Menu = old.Menu; // the main process may have set it meanwhile
+            Save(!old.damaged);
+        }
+        void Save(bool backup)
+        {
+            if (Only != null) return;
             var s = new StringBuilder("{\r\n"); foreach (string i in Ids) s.Append("  \"" + i + "\": " + (On(i) ? "true" : "false") + ",\r\n");
             // Preserve a sensible Dock choice when an earlier build reads a 1.3 settings file.
             s.Append("  \"pad\": " + (Wanted("startFull") ? "true" : "false") + ",\r\n");
@@ -204,7 +213,8 @@ namespace MacShell
             if (CalendarRemind != 10) s.Append("  \"calendarRemind\": " + CalendarRemind + ",\r\n");
             if (string.Join(",", WidgetOrder) != DefaultWidgets) s.Append("  \"widgetOrder\": \"" + string.Join(",", WidgetOrder) + "\",\r\n");
             if (Menu) s.Append("  \"menu\": true,\r\n"); if (!TelegramNotes) s.Append("  \"telegramNotes\": false,\r\n"); if (!TelegramCount.SequenceEqual(new[] { "private", "groups" })) s.Append("  \"telegramCount\": \"" + string.Join(",", TelegramCount) + "\",\r\n"); if (!DiscordIcon) s.Append("  \"discordIcon\": false,\r\n"); if (Tray.Count > 0) s.Append("  \"trayIcons\": \"" + TrayText + "\",\r\n"); if (DiscordId != "") s.Append("  \"discordId\": \"" + DiscordId + "\",\r\n"); s.Append("  \"dockSize\": " + DockSize + ",\r\n  \"theme\": \"" + Colours + "\",\r\n  \"corners\": \"" + string.Join(",", Corners) + "\",\r\n"); s.Append("  \"engine\": \"" + Engine + "\"\r\n}\r\n");
-            Exchange.Write(FileName, s.ToString(), true);
+            // Keep the last good backup when replacing a damaged primary.
+            Exchange.Write(FileName, s.ToString(), backup);
         }
     }
 

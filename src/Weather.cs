@@ -66,7 +66,7 @@ namespace MacShell
             return f;
         }
         static object[] Row(Dictionary<string, object> d, string k) { return (object[])d[k]; }
-        static double Number(object o) { double v = Convert.ToDouble(o, CultureInfo.InvariantCulture); if (double.IsNaN(v) || double.IsInfinity(v) || Math.Abs(v) > 1e6) throw new FormatException(); return v; }
+        static double Number(object o) { if (o == null) throw new FormatException(); double v = Convert.ToDouble(o, CultureInfo.InvariantCulture); if (double.IsNaN(v) || double.IsInfinity(v) || Math.Abs(v) > 1e6) throw new FormatException(); return v; }
         static DateTime At(object o) { return DateTime.Parse((string)o, CultureInfo.InvariantCulture, DateTimeStyles.None); }
     }
 
@@ -93,7 +93,12 @@ namespace MacShell
             var a = Read(LastFile); long t; if (a == null || a.Length != 3 || a[0] != p.At || !long.TryParse(a[1], out t)) return null;
             try { return Forecast.Parse(a[2], new DateTime(t, DateTimeKind.Utc)); } catch (Exception) { return null; }
         }
-        public static void Keep(WeatherPlace p, string json, DateTime taken) { Write(LastFile, p.At, taken.Ticks.ToString(), Plain(json)); }
+        public static bool Keep(WeatherPlace p, string json, DateTime taken, DateTime stamp)
+        {
+            Write(LastFile, p.At, taken.Ticks.ToString(), Plain(json));
+            if (Stamp() == stamp) return true;
+            File.Delete(LastFile); return false; // Settings changed the city during the write.
+        }
         static string[] Read(string file)
         {
             try { string s = Exchange.Read(file); return string.IsNullOrEmpty(s) ? null : Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(s), null, DataProtectionScope.CurrentUser)).Split('\n'); }
@@ -130,7 +135,10 @@ namespace MacShell
             foreach (var i in ((object[])o).OfType<Dictionary<string, object>>())
             {
                 Func<string, string> t = k => { object v; return i.TryGetValue(k, out v) ? v as string ?? "" : ""; }; if (t("name") == "") continue;
-                l.Add(new WeatherPlace { Name = t("name"), Zone = t("timezone"), Region = string.Join(", ", new[] { t("admin1"), t("country") }.Where(s => s != "" && s != t("name")).Distinct()), Lat = Convert.ToDouble(i["latitude"], CultureInfo.InvariantCulture), Lon = Convert.ToDouble(i["longitude"], CultureInfo.InvariantCulture) });
+                object a, b; if (!i.TryGetValue("latitude", out a) || a == null || !i.TryGetValue("longitude", out b) || b == null) continue;
+                double lat = Convert.ToDouble(a, CultureInfo.InvariantCulture), lon = Convert.ToDouble(b, CultureInfo.InvariantCulture);
+                if (!(Math.Abs(lat) <= 90 && Math.Abs(lon) <= 180)) continue;
+                l.Add(new WeatherPlace { Name = t("name"), Zone = t("timezone"), Region = string.Join(", ", new[] { t("admin1"), t("country") }.Where(s => s != "" && s != t("name")).Distinct()), Lat = lat, Lon = lon });
             }
             return l;
         }
@@ -147,7 +155,7 @@ namespace MacShell
         // Often, by the bar while the function is on.
         public static void Tick()
         {
-            if (stamp != DateTime.MaxValue && unchecked(Environment.TickCount - looked) < 1500) return; looked = Environment.TickCount;
+            if (stamp != DateTime.MaxValue && unchecked((uint)(Environment.TickCount - looked)) < 1500) return; looked = Environment.TickCount;
             var s = WeatherStore.Stamp(); if (s != stamp) { stamp = s; seq++; Asking = Failed = false; tries = 0; next = DateTime.MinValue; Place = WeatherStore.Place(); Now = Place == null ? null : WeatherStore.Last(Place); if (Now != null && !Now.Old) next = Now.Taken + Every; Tell(); }
             if (Place != null && !Asking && (DateTime.UtcNow >= next || next - DateTime.UtcNow > Every)) Ask(); // also after the clock was set back
         }
@@ -158,9 +166,16 @@ namespace MacShell
             int mine = seq; var p = Place; Asking = true; Forecast f = null; string json = null; var taken = DateTime.UtcNow;
             try { json = await Task.Run(() => Source(Address(p))); f = Forecast.Parse(json, taken); }
             catch (WeatherException) { } catch (Exception e) { Log.Write("weather: " + e.GetType().Name); }
-            if (mine != seq) return; Asking = false; // another place meanwhile
+            if (mine != seq) return; Asking = false;
+            // Settings may have removed the city since the last tick. Do not recreate its file.
+            if (WeatherStore.Stamp() != stamp) { stamp = DateTime.MaxValue; return; }
             if (f == null) { Failed = true; next = DateTime.UtcNow.AddMinutes(Math.Min(30, 1 << Math.Min(5, tries++))); }
-            else { Failed = false; tries = 0; Now = f; next = taken + Every; try { WeatherStore.Keep(p, json, taken); } catch (Exception e) { Log.Write("weather: not kept: " + e.GetType().Name); } }
+            else
+            {
+                try { if (!WeatherStore.Keep(p, json, taken, stamp)) { stamp = DateTime.MaxValue; return; } }
+                catch (Exception e) { Log.Write("weather: not kept: " + e.GetType().Name); }
+                Failed = false; tries = 0; Now = f; next = taken + Every;
+            }
             Tell();
         }
         static void Tell() { if (Changed != null) Changed(); }

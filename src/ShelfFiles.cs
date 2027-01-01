@@ -29,17 +29,19 @@ namespace MacShell
             }
             catch { return null; }
         }
-        public static string Text(string path, int max = 2097152)
+        public static string Text(string path, int max = 2097152, bool strict = false)
         {
             try
             {
                 using (var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    if (s.Length > max) return null;
+                    if (s.Length > max) return strict ? "" : null; // Present but too large to be valid JSON.
                     using (var r = new StreamReader(s)) return r.ReadToEnd();
                 }
             }
-            catch { return null; }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+            catch (Exception) when (!strict) { return null; }
         }
         public static Dictionary<string, object> Json(string path, int max = 2097152)
         {
@@ -135,7 +137,8 @@ namespace MacShell
         public bool Observe(string folder, bool subfolders = false)
         {
             if (!ShelfFiles.Folder(folder)) return false;
-            if (Watch.Count < 64 && Watch.Add(folder) && subfolders) Nested.Add(folder);
+            if (Watch.Count < 64) Watch.Add(folder);
+            if (subfolders && Watch.Contains(folder)) Nested.Add(folder);
             return true;
         }
     }
@@ -164,23 +167,41 @@ namespace MacShell
             Edit e; if (!Entries.TryGetValue(id, out e)) Entries[id] = e = new Edit();
             return e;
         }
+        bool recovered;
+        // Missing is a new library. On a sharing violation retry later, never cache empty choices.
         public static ShelfPrefs Load(string path)
         {
+            var json = new JavaScriptSerializer(); bool found = false;
+            int bytes = System.Text.Encoding.UTF8.GetMaxByteCount(json.MaxJsonLength);
             foreach (var file in new[] { path, path + ".bak" })
             {
-                var data = ShelfFiles.Text(file);
+                string data;
+                try { data = ShelfFiles.Text(file, bytes, true); }
+                catch (IOException) { return null; }
+                catch (UnauthorizedAccessException) { return null; }
                 if (data == null) continue;
+                found = true;
                 try
                 {
-                    var prefs = new JavaScriptSerializer().Deserialize<ShelfPrefs>(data);
+                    var prefs = json.Deserialize<ShelfPrefs>(data);
                     if (prefs == null || prefs.Games == null || prefs.Folders == null || prefs.Entries == null) continue;
                     prefs.Entries = prefs.Entries.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
                     if (prefs.Order < 0 || prefs.Order > 2) prefs.Order = 0;
+                    prefs.recovered = file != path;
                     return prefs;
                 }
                 catch { }
             }
+            // Both are unreadable for good: reading again would never help. They are put aside, and the library works again.
+            if (found) foreach (var file in new[] { path, path + ".bak" })
+                try { if (File.Exists(file)) File.Copy(file, file + ".bad", true); }
+                catch (IOException) { return null; }
+                catch (UnauthorizedAccessException) { return null; }
             return new ShelfPrefs();
+        }
+        internal void Write(string file, string text)
+        {
+            Exchange.Write(file, text, !recovered); recovered = false;
         }
         public ShelfPrefs ForArt()
         {

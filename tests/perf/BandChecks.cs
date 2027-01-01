@@ -52,6 +52,17 @@ namespace MacShell
                 { "round", () => { int r = 0; for (int n = 0; n < 50; n++) r |= t.SetOverlayIcon(h, busy, "x") | t.ThumbBarUpdateButtons(h, 1, new[] { b(102, pause, "Пауза", 0) }) | t.SetOverlayIcon(h, IntPtr.Zero, null); return r; } } };
             Console.WriteLine("window " + h.ToInt64()); var ui = Dispatcher.CurrentDispatcher; new System.Threading.Thread(delegate () { string s; while ((s = Console.ReadLine()) != null) { string x = s; ui.Invoke(new Action(delegate { Console.WriteLine("did " + acts[x]()); })); } ui.InvokeShutdown(); }) { IsBackground = true }.Start(); Dispatcher.Run();
         }
+        static void BandSweep()
+        {
+            // An app cleared its last overlay before exiting. Neither a picture nor a toolbar remains.
+            var seen = (HashSet<IntPtr>)typeof(TaskBand).GetField("heard", Hidden).GetValue(null);
+            var muted = (HashSet<IntPtr>)typeof(TaskBand).GetField("silent", Hidden).GetValue(null);
+            var lists = (IDictionary)typeof(TaskBand).GetField("lists", Hidden).GetValue(null);
+            seen.Add(IntPtr.Zero); muted.Add(IntPtr.Zero); TaskBand.Tidy();
+            Check(!TaskBand.Heard(IntPtr.Zero) && !muted.Contains(IntPtr.Zero), "overlay history survived the window");
+            lists[IntPtr.Zero] = new List<BitmapSource>(); TaskBand.Tidy();
+            Check(!lists.Contains(IntPtr.Zero), "image list survived the window");
+        }
         static void BandThere()
         {
             var start = new System.Diagnostics.ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "band-program") { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
