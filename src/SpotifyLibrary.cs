@@ -90,6 +90,8 @@ namespace MacShell
         internal bool CanFilter { get { return FilterInput != null || FilterButton != null; } }
         internal bool IsHome, Minimized;
         internal bool Ready { get { return Library != null || Picks.Count > 0 || Tracks.Count > 0; } }
+        // No page at all: Chromium has not described it yet (SpotifyWake.cs). A page without music, as the sign-in one, is not blank.
+        internal bool Blank { get { return Frame == null || !Frame.All().Skip(8).Any(); } }
 
         static readonly Regex playlist = new Regex(@"\b(playlist|плейлист)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex album = new Regex(@"\b(album|альбом)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -225,9 +227,11 @@ namespace MacShell
     {
         const string Outdated = "Список в Spotify изменился. Обновите медиатеку.";
         const string Sleeping = "Spotify не отдал список. Откройте клиент один раз и снова сверните его.";
+        const string Empty = "В Spotify не видно медиатеки. Откройте его и проверьте, что вы вошли в аккаунт.";
         readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
         IntPtr window;
         uint owner;
+        internal IntPtr Window; // for the tests
 
         internal static IntPtr FindWindow()
         {
@@ -305,7 +309,7 @@ namespace MacShell
                     ClearFilter();
                 if (action == SpotifyAction.Read)
                 {
-                    window = FindWindow();
+                    window = Window != IntPtr.Zero ? Window : FindWindow();
                     Native.GetWindowThreadProcessId(window, out owner);
                     SpotifyPage page = null;
                     for (int i = 0; i < 5; i++)
@@ -313,8 +317,17 @@ namespace MacShell
                         if (i != 0) { Layout(page); Wait(210, cancel); }
                         page = Capture(cancel);
                         if (page.Ready) return page;
+                        if (i == 2 && page.Blank) break;
                     }
-                    throw new SpotifyNotice(Sleeping);
+                    if (page.Blank)
+                    {
+                        var since = new Stopwatch(); // a page without music need not be awaited to the end
+                        bool up = SpotifyWake.Run(window, delegate { page = Capture(cancel); if (!page.Blank) since.Start(); return page.Ready || since.ElapsedMilliseconds > 1200; }, ms => Wait(ms, cancel));
+                        if (page.Ready) { var after = Capture(cancel); return after.Ready ? after : page; }
+                        if (page.Blank) Log.Write("spotify library: blank" + (up ? ", also when woken" : ", not woken"));
+                    }
+                    if (!page.Blank) Log.Write("spotify library: no music on the page, " + page.Frame.All().Count() + " parts");
+                    throw new SpotifyNotice(page.Blank ? Sleeping : Empty);
                 }
                 if (current == null || !Alive()) throw new SpotifyNotice(Outdated);
                 if (action == SpotifyAction.Filter) return Filter(current, query.Trim(), cancel);
