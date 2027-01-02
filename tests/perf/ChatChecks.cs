@@ -197,6 +197,7 @@ namespace MacShell
                     refresh();
                 };
                 var unread = type.GetField("unread", Fields);
+                Check(Coming(true, true, false) && !Coming(false, true, false) && !Coming(true, false, false) && !Coming(true, true, true), "when to wait for the page");
                 set(true, 5);
                 Check((int)unread.GetValue(this) == 5 && !(panel.Child is Button), "desktop count missing");
                 Layout(panel, 72, 72);

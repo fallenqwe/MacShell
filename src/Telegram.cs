@@ -40,7 +40,7 @@ namespace MacShell
             // remains gated by visibility, and Wake() never opens a signed-out session.
             look.Start();
         }
-        protected override void End() { look.Stop(); NoCard(); AppIndex.Release(); var w = window; window = null; if (w != null) w.Dispose(); }
+        protected override void End() { Say(Unsaid); look.Stop(); NoCard(); AppIndex.Release(); var w = window; window = null; if (w != null) w.Dispose(); }
         bool expanded = Features.Config.TelegramExpanded;
         protected override void Changed()
         {
@@ -54,6 +54,11 @@ namespace MacShell
             if (window != null) window.Keep = Features.Config.TelegramNotes;
             Look();
         }
+        // The number that the user has chosen, for the icon of Telegram in the Dock too, so that both always say the same. -1: he wants none, Unsaid: the page has not counted.
+        internal const int Unsaid = -2; internal static int Chosen { get; private set; }
+        static TelegramModule() { Chosen = Unsaid; }
+        static void Say(int n) { if (Chosen == n) return; Chosen = n; if (TaskBand.Changed != null) TaskBand.Changed(); }
+        internal static string Short(int n) { return n < 1 ? null : n > 99 ? "99+" : n.ToString(); }
         int[] kinds; bool told;                                     // unread ones of every kind, once the page has said so
         // Those the user wants to see; -1: he wants none.
         static int Wanted(int[] all)
@@ -146,12 +151,15 @@ namespace MacShell
             bool? account = window == null ? null : window.Account;
             var next = State(there, account, window != null && window.Busy, window != null && window.Error);
             bool changed = mode != next;
-            int n = account == true && kinds != null ? Wanted(kinds) : there == true && desktop >= 0 ? desktop :
+            bool counted = account == true && kinds != null; Say(counted ? Wanted(kinds) : Unsaid);
+            // While the page is on its way, no number: that of Telegram Desktop has muted chats and channels in it, and would be taken for ours.
+            int n = counted ? Wanted(kinds) : Coming(TelegramWindow.Signed, Features.Config.TelegramNotes, told) ? -1 : there == true && desktop >= 0 ? desktop :
                 account == true ? web : -1;
             if (!changed && n == unread) return;
             mode = next; unread = n;
             if (changed) ClientChanged(); else Fill();
         }
+        internal static bool Coming(bool signed, bool notes, bool told) { return signed && notes && !told; }
         void Look()
         {
             if (stopped) return;
@@ -195,7 +203,7 @@ namespace MacShell
                 unread < 0 ? "Открыть чаты" : unread == 0 ? "Нет новых" : Words(unread);
             var face = new Grid { Width = Pic, Height = Pic };
             face.Children.Add(WidgetArt.Telegram(Pic));
-            if (unread > 0) face.Children.Add(new Border { MinWidth = 20, Height = 20, CornerRadius = new CornerRadius(10), Background = Theme.Badge, Padding = new Thickness(5, 0, 5, 0), Margin = new Thickness(0, -5, -5, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Child = Count(unread > 99 ? "99+" : unread.ToString()) });
+            if (unread > 0) face.Children.Add(new Border { MinWidth = 20, Height = 20, CornerRadius = new CornerRadius(10), Background = Theme.Badge, Padding = new Thickness(5, 0, 5, 0), Margin = new Thickness(0, -5, -5, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Child = Count(Short(unread)) });
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; var button = Plain(title + ", " + second, face, Pic, Toggle);
             button.ToolTip = title + " · " + second; row.Children.Add(button);
             if (!small && Features.Config.TelegramExpanded) { var b = Plain(title + ", " + second, Lines(title, second), 124, Toggle); b.Margin = new Thickness(12, 0, 0, 0); row.Children.Add(b); } return row;
@@ -367,6 +375,8 @@ namespace MacShell
   IDBObjectStore.prototype.put = function (v, k) { var r = put.apply(this, arguments); if (k === key && v && v.chats) tell(v); return r; };
   // Hidden, the page keeps its state late, up to a minute. Leaving the window makes it do so at once; it is not in front anyway.
   var soon = 0, title = document.title, hurry = function () { if (!document.hidden || soon) return; soon = setTimeout(function () { soon = 0; if (document.hidden) dispatchEvent(new Event('blur')); }, 1500); };
+  // Without a change of the title it may not do so for an hour: soon after the start, and now and then.
+  var turn = 0; setInterval(function () { if (was && (told === null || ++turn % 18 === 0)) hurry(); }, 10000);
   addEventListener('DOMContentLoaded', function () { new MutationObserver(function () { if (document.title !== title) { title = document.title; hurry(); } }).observe(document.head, { childList: true, subtree: true, characterData: true }); });";
 
         // The picture of the chat, round, or its first letter; with the sign of Telegram, so one sees where it comes from.

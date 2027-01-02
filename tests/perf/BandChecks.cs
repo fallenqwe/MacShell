@@ -56,10 +56,10 @@ namespace MacShell
         {
             // An app cleared its last overlay before exiting. Neither a picture nor a toolbar remains.
             var seen = (HashSet<IntPtr>)typeof(TaskBand).GetField("heard", Hidden).GetValue(null);
-            var muted = (HashSet<IntPtr>)typeof(TaskBand).GetField("silent", Hidden).GetValue(null);
+            var muted = (HashSet<IntPtr>)typeof(TaskBand).GetField("grey", Hidden).GetValue(null);
             var lists = (IDictionary)typeof(TaskBand).GetField("lists", Hidden).GetValue(null);
             seen.Add(IntPtr.Zero); muted.Add(IntPtr.Zero); TaskBand.Tidy();
-            Check(!TaskBand.Heard(IntPtr.Zero) && !muted.Contains(IntPtr.Zero), "overlay history survived the window");
+            Check(!seen.Contains(IntPtr.Zero) && !muted.Contains(IntPtr.Zero), "overlay history survived the window");
             lists[IntPtr.Zero] = new List<BitmapSource>(); TaskBand.Tidy();
             Check(!lists.Contains(IntPtr.Zero), "image list survived the window");
         }
@@ -81,12 +81,24 @@ namespace MacShell
                 Check(TaskBand.Number(s) == null, "a duration became an unread count: " + s);
             Check(TaskBand.Number("5 сообщений") == "5" && TaskBand.Number("3 chats") == "3", "a count was mistaken for a duration");
             foreach (var s in new[] { "10 unread notifications|10", "1 Unread Notification|1", "Непрочитанных: 5|5", "Mail (12)|12", "99+|99+", "7|7", "3 messages|3", "1 новое письмо|1", "12345 новых сообщений|999+", "0 unread|", "Не беспокоить|", "10 minutes left|", "10 минут|", "2 из 5|", "Until 18:00|", "50%|", "Room 5|", "|" }) { var a = s.Split('|'); Check((TaskBand.Number(a[0]) ?? "") == a[1], "a number in words: " + a[0] + " gave " + TaskBand.Number(a[0])); }
-            // Telegram: a grey number is about muted chats alone, and after one the red number has them in it too.
+            // Telegram: a grey number is about muted chats alone, and a red one may have them in it too.
             string told; var one = new[] { h }; const string tg = @"C:\Telegram Desktop\Telegram.exe";
-            say("loud"); Check(TaskBand.Mark(tg, one, out told) != null && told == "169" && TaskBand.Heard(h), "red number of Telegram: " + told);
+            MarkPicture(h, "telegram-title", tg, "142"); say("loud"); Check(TaskBand.Mark(tg, one, out told) != null && told == "", "red number of Telegram: " + told);
             say("pale"); Check(TaskBand.Mark(tg, one, out told) == null && told == null, "muted chats of Telegram are counted"); MarkPicture(h, "telegram-muted", tg, "168");
             Check(TaskBand.Mark(@"C:\Mail\mail.exe", one, out told) != null && told == "168", "a grey number of another program is lost");
             say("loud"); Check(TaskBand.Mark(tg, one, out told) != null && told == "", "a number with muted chats in it: " + told); MarkPicture(h, "telegram-dot", tg, "169");
+            var chosen = typeof(TelegramModule).GetProperty("Chosen", Hidden); var count = typeof(DockModule).GetMethod("CountOf", Hidden); var mark0 = typeof(DockModule).GetMethod("MarkOf", Hidden); var item = typeof(DockModule).GetNestedType("Item", BindingFlags.NonPublic); object entry = Activator.CreateInstance(item, true);
+            Action<string, object> put = (f, v) => item.GetField(f).SetValue(entry, v); put("Exe", tg); put("Count", "142"); put("Wins", new List<DockWin> { new DockWin { Handle = h } }); Check(count.Invoke(null, new[] { entry }) == null, "the title of Telegram is believed");
+            try
+            {
+                foreach (var s in new[] { "6|6", "0|", "-1|", "140|99+" })
+                {
+                    var a = s.Split('|'); chosen.SetValue(null, int.Parse(a[0]), null); Check(((string)count.Invoke(null, new[] { entry }) ?? "") == a[1] && mark0.Invoke(null, new object[] { entry, null }) == null, "the Dock and the island differ at " + a[0]);
+                    if (a[0] == "6") MarkPicture(h, "telegram-chosen", tg, "142"); if (a[0] == "0") MarkPicture(h, "telegram-none", tg, "142");
+                }
+                chosen.SetValue(null, 6, null); put("Exe", @"C:\Mail\mail.exe"); Check((string)count.Invoke(null, new[] { entry }) == "142", "another program took the number of Telegram");
+            }
+            finally { chosen.SetValue(null, TelegramModule.Unsaid, null); }
             say("bare"); Check(TaskBand.Mark(tg, one, out told) == null && told == null, "all are read");
             say("count"); Check(TaskBand.CountOf(h) == "10", "the number of a program: " + TaskBand.CountOf(h)); MarkPicture(h, "count"); say("silent"); Check(TaskBand.CountOf(h) == null && TaskBand.MarkOf(h) != null, "a number without words"); MarkPicture(h, "small"); say("count"); say("bare"); Check(TaskBand.CountOf(h) == null && TaskBand.MarkOf(h) == null, "the number stays");
             say("mark"); Check(TaskBand.CountOf(h) == null, "a state became a number"); var mark = TaskBand.MarkOf(h); Check(mark != null && mark.PixelWidth >= 16, "no picture on the icon"); say("add");

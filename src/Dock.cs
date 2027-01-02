@@ -901,7 +901,7 @@ namespace MacShell
             else dc.DrawRoundedRectangle(Blank, null, new Rect(x + 3, y + 3, size - 6, size - 6), 11, 11);
             if (i.Kind == Kind.App && i.Wins.Count > 0) DrawProgress(dc, i, x, y, size);
             string told = null, unread = CountOf(i); var mark = i.Kind == Kind.App && unread == null ? MarkOf(i, out told) : null; if (told != null) DrawBadge(dc, told == "" ? null : told, x + size, y, size / Icon); else if (mark != null) DrawMark(dc, mark, x + size, y, size / Icon);
-            else if (unread != null || i.Attention) DrawBadge(dc, unread, x + size, y, size / Icon);
+            else if (unread != null || i.Attention && !Counted(i)) DrawBadge(dc, unread, x + size, y, size / Icon);
             if (opacity < 1) dc.Pop();
         }
         readonly Dictionary<string, MacLine> badges = new Dictionary<string, MacLine>();

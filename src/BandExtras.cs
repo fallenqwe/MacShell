@@ -41,18 +41,18 @@ namespace MacShell
             if (!m.Success) return null; string n = m.Groups[1].Value.TrimStart('0'); return n.Length == 0 || n == "+" ? null : n.TrimEnd('+').Length > 3 ? "999+" : n;
         }
         // Telegram counts muted chats too, unless told otherwise, and says so by colour alone: its number is grey while every unread message is in a muted chat.
-        // grey: now. silent: it has been, so muted chats are in the red number as well.
-        static readonly HashSet<IntPtr> grey = new HashSet<IntPtr>(), silent = new HashSet<IntPtr>(); static readonly HashSet<string> mutes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "telegram", "ayugram", "64gram", "kotatogram" };
+        // Whether they are in a red number as well nobody can tell, so that is a dot.
+        static readonly HashSet<IntPtr> grey = new HashSet<IntPtr>(); static readonly HashSet<string> mutes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "telegram", "ayugram", "64gram", "kotatogram" };
         internal static bool Mutes(string exe) { return exe != null && mutes.Contains(System.IO.Path.GetFileNameWithoutExtension(exe)); }
-        internal static bool Heard(IntPtr h) { lock (all) return heard.Contains(h); }
+
         // The picture on the icon of a program. count: a number to draw instead, or "" for a dot without one.
         internal static BitmapSource Mark(string exe, IEnumerable<IntPtr> windows, out string count)
         {
             count = null; bool mutes = Mutes(exe);
             foreach (var h in windows)
             {
-                var b = MarkOf(h); if (b == null) continue; bool now, ever; lock (all) { now = grey.Contains(h); ever = silent.Contains(h); }
-                if (mutes && now) continue; count = mutes && ever ? "" : CountOf(h); return b;
+                var b = MarkOf(h); if (b == null) continue; if (mutes) lock (all) if (grey.Contains(h)) continue;
+                count = mutes ? "" : CountOf(h); return b;
             }
             return null;
         }
@@ -75,9 +75,9 @@ namespace MacShell
         {
             lock (all)
             {
-                if (all.Count + marks.Count + bars.Count + lists.Count + counts.Count + heard.Count + grey.Count + silent.Count == 0) return;
-                foreach (var h in all.Keys.Concat(marks.Keys).Concat(bars.Keys).Concat(lists.Keys).Concat(counts.Keys).Concat(heard).Concat(grey).Concat(silent).Distinct().Where(k => !Native.IsWindow(k)).ToList())
-                { all.Remove(h); marks.Remove(h); bars.Remove(h); lists.Remove(h); counts.Remove(h); heard.Remove(h); grey.Remove(h); silent.Remove(h); }
+                if (all.Count + marks.Count + bars.Count + lists.Count + counts.Count + heard.Count + grey.Count == 0) return;
+                foreach (var h in all.Keys.Concat(marks.Keys).Concat(bars.Keys).Concat(lists.Keys).Concat(counts.Keys).Concat(heard).Concat(grey).Distinct().Where(k => !Native.IsWindow(k)).ToList())
+                { all.Remove(h); marks.Remove(h); bars.Remove(h); lists.Remove(h); counts.Remove(h); heard.Remove(h); grey.Remove(h); }
             }
         }
 
@@ -88,7 +88,7 @@ namespace MacShell
             {
                 BitmapSource b = null; if (l != IntPtr.Zero) try { b = Picture(l); } finally { DestroyIcon(l); } // the copy was made for us
                 bool pale = b != null && Grey(b);
-                lock (all) { if (pale) { grey.Add(window); silent.Add(window); } else grey.Remove(window); if (b == null) { counts.Remove(window); if (!marks.Remove(window)) return; } else marks[window] = b; }
+                lock (all) { if (pale) grey.Add(window); else grey.Remove(window); if (b == null) { counts.Remove(window); if (!marks.Remove(window)) return; } else marks[window] = b; }
                 Tell(ui); return;
             }
             if (m == OverlayText) // always right after the picture, nothing if there are no words; from 16, up to a zero

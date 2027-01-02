@@ -242,11 +242,12 @@ namespace MacShell
 
         // ---------------------------------------------------------------- the small picture that a program puts on its icon
         // A number in the title of a messenger says the same, and then the number is drawn (Dock.cs). The icon of a browser profile has its picture already.
-        // The title of Telegram does not tell muted chats from the others, its picture does. The title counts only until the first picture has come.
-        static string CountOf(Item i) { return i.Count != null && TaskBand.Mutes(i.Exe) && i.Wins.Any(w => TaskBand.Heard(w.Handle)) ? null : i.Count; }
+        // The title of Telegram does not tell muted chats from the others, its picture does by its colour. Once its island has counted, its number is used and nothing else.
+        static bool Counted(Item i) { return TelegramModule.Chosen != TelegramModule.Unsaid && i.Exe != null && string.Equals(System.IO.Path.GetFileName(i.Exe), "Telegram.exe", StringComparison.OrdinalIgnoreCase); }
+        static string CountOf(Item i) { return Counted(i) ? i.Wins.Count == 0 ? null : TelegramModule.Short(TelegramModule.Chosen) : TaskBand.Mutes(i.Exe) ? null : i.Count; }
         static BitmapSource MarkOf(Item i, out string count)
         {
-            count = null; return Profile(i.Aumid) ? null : TaskBand.Mark(i.Exe, i.Wins.Select(w => w.Handle), out count);
+            count = null; return Profile(i.Aumid) || Counted(i) ? null : TaskBand.Mark(i.Exe, i.Wins.Select(w => w.Handle), out count);
         }
         // Pixel for pixel: made smaller once and carefully, never larger than the program has given it, or it is a blur.
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BitmapSource, Dictionary<int, BitmapSource>> sized = new System.Runtime.CompilerServices.ConditionalWeakTable<BitmapSource, Dictionary<int, BitmapSource>>();
@@ -325,6 +326,6 @@ namespace MacShell
             if (System.Threading.Interlocked.Exchange(ref told, 1) != 0) return;
             ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate { System.Threading.Interlocked.Exchange(ref told, 0); if (Changed != null) Changed(); }));
         }
-        public static void Clear() { lock (all) { all.Clear(); marks.Clear(); bars.Clear(); lists.Clear(); counts.Clear(); heard.Clear(); grey.Clear(); silent.Clear(); } }
+        public static void Clear() { lock (all) { all.Clear(); marks.Clear(); bars.Clear(); lists.Clear(); counts.Clear(); heard.Clear(); grey.Clear(); } }
     }
 }

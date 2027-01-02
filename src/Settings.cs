@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.17.9.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.17.10.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -309,7 +309,7 @@ namespace MacShell
         // What the number on the Telegram island counts.
         FrameworkElement CountRow()
         {
-            var p = new StackPanel { Margin = new Thickness(14, 11, 14, 9) }; var w = Words("Счётчик Telegram", telegramSigned ? "Какие непрочитанные сообщения считать на островке." : "Работает после входа в окошке Telegram. Пока видно общее число из программы Telegram."); w.Margin = new Thickness(0, 0, 0, 5); p.Children.Add(w);
+            var p = new StackPanel { Margin = new Thickness(14, 11, 14, 9) }; var w = Words("Счётчик Telegram", telegramSigned ? "Какие непрочитанные сообщения считать на островке и на значке Telegram в Dock." : "Работает после входа в окошке Telegram. Пока на островке общее число из программы Telegram, а на значке в Dock только точка."); w.Margin = new Thickness(0, 0, 0, 5); p.Children.Add(w);
             string[] names = { "Личные чаты", "Группы", "Каналы", "Боты", "Чаты без звука", "Архив" }, notes = { null, null, null, null, "Среди отмеченных выше, где выключены уведомления.", "Среди отмеченных выше. Telegram отдаёт только первые десять чатов архива." };
             for (int i = 0; i < names.Length; i++)
             {
